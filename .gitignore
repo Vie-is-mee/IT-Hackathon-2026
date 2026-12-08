@@ -1,0 +1,6 @@
+~$*
+__pycache__/
+*.pyc
+nesting/out/
+nesting/prof
+scratch_png.py
