@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Tấc</title>
+  <rect width="64" height="64" rx="14" fill="#0f766e"/>
+  <!-- tấm vải với các mảnh rập xếp khít, khe cắt mảnh -->
+  <g fill="#ecfdf5">
+    <polygon points="12,12 31,12 31,30 12,40"/>
+    <polygon points="33,12 52,12 52,22 33,30"/>
+    <polygon points="12,42 31,32 31,52 12,52"/>
+    <polygon points="33,32 52,24 52,52 33,52"/>
+  </g>
+  <!-- mảnh vàng: tấc vải, tấc vàng -->
+  <polygon points="33,32 52,24 52,38 33,44" fill="#fbbf24"/>
+</svg>
