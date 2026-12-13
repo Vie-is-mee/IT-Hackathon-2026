@@ -1,0 +1,12 @@
+{
+ "run_id": "E00_B0_t60_w4",
+ "cases": 20,
+ "invalid": 0,
+ "timeouts": 0,
+ "total_n_strict": 339,
+ "total_WA_strict": 53096818.919741996,
+ "wall_max": 76.7809999999954,
+ "wall_mean": 56.61159999999982,
+ "wall_p95": 76.7809999999954,
+ "peak_rss_mb_max": 957.38671875
+}

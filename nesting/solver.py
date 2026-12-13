@@ -12,13 +12,17 @@
 
 Dùng:  python solver.py input.json output.json [--time 100]
 """
+import time
+
+T_ENTRY = time.time()  # mốc thời gian end-to-end: lấy trước khi nạp numpy/scipy/shapely
+
 import argparse
 import json
 import math
 import multiprocessing as mp
 import os
+import queue
 import sys
-import time
 
 # Giới hạn luồng BLAS trước khi nạp numpy: tránh mỗi tiến trình con giữ bộ đệm cho mọi nhân CPU
 for _v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
@@ -36,6 +40,21 @@ FFT_WORKERS = -1  # trong pool song song đặt = 1 để tránh quá tải CPU
 SAFETY = 0.02  # mm, biên an toàn lớn hơn nhiều so với eps 1e-6 của checker
 
 
+def safe_quad_segs(rb, tol=0.9 * SAFETY):
+    """Số đoạn mỗi góc phần tư cho buffer của GEOS sao cho dây cung lệch vào trong cung thật <= tol.
+    GEOS đặt đỉnh trên cung tròn bán kính rb, dây cung nằm trong => vùng buffer chứa offset thật
+    bán kính rb - sagitta, sagitta = rb(1 - cos(pi / (4q))). Chọn q để sagitta <= tol < SAFETY;
+    khi đó mặt nạ vẫn phủ mọi tâm ô cách hình thật <= g/2 + h*sqrt(2)/2 (điều kiện của lập luận raster)."""
+    if rb <= tol:
+        return 8
+    return max(8, int(math.ceil(math.pi / (4 * math.acos(1 - tol / rb)))))
+
+
+def circle_cover(X, Y, cx, cy, rad):
+    """Mặt nạ chính xác cho hình tròn đã nới: tâm ô cách tâm tròn <= rad (không xấp xỉ đa giác)."""
+    return (X - cx) ** 2 + (Y - cy) ** 2 <= rad * rad
+
+
 def poly_area(v):
     x, y = v[:, 0], v[:, 1]
     return abs(np.dot(x, np.roll(y, -1)) - np.dot(np.roll(x, -1), y)) / 2
@@ -51,9 +70,8 @@ class Orientation:
             r = ptype["radius"]
             self.local = None
             self.w = self.h = 2.0 * r
-            geom = Point(r, r)
             buf = r + GAP / 2 + SAFETY + res * math.sqrt(2) / 2 + 0.01
-            shape = geom.buffer(buf, quad_segs=32)
+            shape = None  # mặt nạ tròn tính chính xác bên dưới (P0: buffer quad_segs=32 thiếu phủ khi r lớn)
         else:
             th = math.radians(angle_deg)
             c, s = math.cos(th), math.sin(th)
@@ -63,7 +81,7 @@ class Orientation:
             self.local = v
             self.w, self.h = v[:, 0].max(), v[:, 1].max()
             buf = GAP / 2 + SAFETY + res * math.sqrt(2) / 2
-            shape = Polygon(v).buffer(buf, quad_segs=8)
+            shape = Polygon(v).buffer(buf, quad_segs=safe_quad_segs(buf))
         # mặt nạ: ô (i, j) có tâm ((i+0.5)res, (j+0.5)res) tính từ gốc mặt nạ = -pad*res
         self.pad = int(math.ceil((GAP / 2 + SAFETY + res) / res)) + 2
         nx = int(math.ceil(self.w / res)) + 2 * self.pad + 1
@@ -71,7 +89,10 @@ class Orientation:
         xs = (np.arange(nx) + 0.5 - self.pad) * res
         ys = (np.arange(ny) + 0.5 - self.pad) * res
         X, Y = np.meshgrid(xs, ys)  # shape (ny, nx)
-        mask = contains_xy(shape, X, Y)
+        if shape is None:
+            mask = circle_cover(X, Y, self.w / 2, self.h / 2, buf)
+        else:
+            mask = contains_xy(shape, X, Y)
         # cắt bớt hàng/cột rỗng ở rìa nhưng giữ đúng pad
         self.mask = mask.astype(np.float32)
         # vành tiếp xúc: các ô ngay ngoài mặt nạ, dùng để chấm điểm độ ôm sát
@@ -207,13 +228,9 @@ class Packer:
     def run(self, n_target, order="area", deadline=None, rng=None, group=1, grid=None, frontier0=None):
         """Xếp tối đa n_target bộ. Có thể bắt đầu từ lưới đã có sẵn mảnh (grid)."""
         res, P = self.res, self.P
+        self.hit_deadline = False
         if grid is None:
             grid = np.zeros((self.gy, self.gx), np.float32)
-        items = []
-        for s in range(n_target):
-            for ti, t in enumerate(self.types):
-                for _ in range(t["qty"]):
-                    items.append((s, ti))
         # xếp theo nhóm `group` bộ một lần; trong nhóm, mảnh lớn trước
         if order == "random":
             keys = {ti: self.types[ti]["area"] * rng.uniform(0.6, 1.4) for ti in range(len(self.types))}
@@ -221,16 +238,29 @@ class Packer:
             keys = {ti: max(self.types[ti]["oris"][0].w, self.types[ti]["oris"][0].h) for ti in range(len(self.types))}
         else:
             keys = {ti: self.types[ti]["area"] for ti in range(len(self.types))}
-        items.sort(key=lambda it: (it[0] // group, -keys[it[1]]))
 
+        def items_by_group():
+            # sinh lười từng nhóm (P0: tránh list U*qty phần tử khi cận trên U rất lớn); thứ tự giống hệt
+            # B0: sort ổn định theo (s // group, -key)
+            for s0 in range(0, n_target, group):
+                its = [(s, ti) for s in range(s0, min(s0 + group, n_target))
+                       for ti, t in enumerate(self.types) for _ in range(t["qty"])]
+                its.sort(key=lambda it: -keys[it[1]])
+                yield from its
+                if stop:
+                    return
+
+        stop = False
         dropped = set()
         placed = {}  # s -> list of (ori, cx, cy)
         frontier = P if frontier0 is None else frontier0  # cột phải nhất đã dùng (ô lưới)
-        for (s, ti) in items:
+        for (s, ti) in items_by_group():
             if s in dropped:
                 continue
             if deadline and time.time() > deadline:
-                return None
+                # P0: hết giờ thì vẫn trả các bộ đã hoàn chỉnh (B0 trả None, vứt cả lời giải)
+                self.hit_deadline = True
+                break
             t = self.types[ti]
             best = self.find(grid, t, frontier, full=False)
             if best is None:
@@ -243,8 +273,7 @@ class Packer:
                     gx0, gy0 = cx - ori.pad + P, cy - ori.pad + P
                     grid[gy0:gy0 + ori.mh, gx0:gx0 + ori.mw] -= ori.mask
                 # tấm đã đầy: không mở thêm nhóm bộ mới (tránh quét vô ích)
-                last = (s // group + 1) * group
-                dropped.update(range(last, n_target))
+                stop = True
                 continue
             _, ori, cx, cy = best
             gx0, gy0 = cx - ori.pad + P, cy - ori.pad + P
@@ -278,7 +307,8 @@ def random_config(rng, k):
                 order="random", group=int(rng.choice([1, 1, 2])), beta=float(rng.uniform(0.4, 1.6)))
 
 
-def worker(args):
+def worker(args, report=None):
+    """Một luồng tìm kiếm đa khởi tạo. report(kind, result) gửi checkpoint (lời giải hoàn chỉnh) sớm."""
     global FFT_WORKERS
     inp, wid, deadline, fftw = args
     FFT_WORKERS = fftw
@@ -300,17 +330,18 @@ def worker(args):
         pk = packers[key]
         pk.beta = cfg["beta"]
         ub = int(inp["L"] * inp["W"] // pk.set_area)
-        # lượt đầu luôn được chạy xong (thêm tối đa 15 s) để không bao giờ trả về lời giải rỗng
-        dl = deadline if best is not None else deadline + 15
-        full = pk.run(ub, cfg["order"], dl, rng, cfg["group"])
-        if full is None:
-            break
+        # P0: không còn "deadline + 15 s"; hết giờ thì run trả các bộ đã hoàn chỉnh
+        full = pk.run(ub, cfg["order"], deadline, rng, cfg["group"])
         cand = (len(full), -used_length(full, pk.res))
         if best is None or cand > best[:2]:
             best = (cand[0], cand[1], pk, full, cfg)
+        if pk.hit_deadline:
+            break
     if best is None:
         return None
     n, negl, pk, full, cfg = best
+    if report is not None:
+        report("ckpt", (n, negl, pk.to_output(full), cfg))
     try:
         lay = improve(pk, full, deadline, rng)
         if lay.n_sets() >= n:
@@ -320,39 +351,135 @@ def worker(args):
     return (n, negl, pk.to_output(full), cfg)
 
 
-def solve(inp, time_limit=100.0, verbose=False, workers=None):
-    t0 = time.time()
-    deadline = t0 + time_limit
+def _proc_main(inp, wid, deadline, fftw, q):
+    """Thân tiến trình con: gửi checkpoint + kết quả cuối qua hàng đợi; lỗi không làm mất checkpoint đã gửi."""
+    fault = os.environ.get("NEST_FAULT", "")  # chỉ dùng cho test: "crash:<wid>" hoặc "hang:<wid>"
+
+    def report(kind, r):
+        q.put((kind, wid, r))
+        if fault == f"hang:{wid}":
+            time.sleep(10 ** 6)
+
+    try:
+        if fault == f"crash:{wid}":
+            raise RuntimeError("fault injection")
+        res = worker((inp, wid, deadline, fftw), report=report)
+        q.put(("final", wid, res))
+    except BaseException as e:  # gồm MemoryError
+        try:
+            q.put(("error", wid, f"{type(e).__name__}: {e}"))
+        except BaseException:
+            pass
+
+
+def select_valid(inp, results, verbose=False):
+    """Chọn ứng viên tốt nhất (n, -length) ĐÃ qua validator độc lập. Không ứng viên nào hợp lệ thì thử gỡ
+    các bộ vi phạm rồi kiểm lại toàn bộ; cuối cùng trả bố cục rỗng (hợp lệ, n = 0)."""
+    from validator import check as vcheck
+    results = sorted((r for r in results if r is not None), key=lambda r: (r[0], r[1]), reverse=True)
+    for r in results:
+        rep = vcheck(inp, r[2])
+        if rep["valid"]:
+            return r[2], rep
+        print(f"[validator] loại ứng viên n={r[0]}: {rep['errors'][:2]}", file=sys.stderr)
+    if results:
+        out = results[0][2]
+        rep = vcheck(inp, out)
+        bad = set(rep["bad_sets"])
+        keep = [p for p in out["placements"] if str(p.get("set_id")) not in bad]
+        ids = {s: k + 1 for k, s in enumerate(sorted({p["set_id"] for p in keep}))}
+        out2 = {"placements": [dict(p, set_id=ids[p["set_id"]]) for p in keep]}
+        rep2 = vcheck(inp, out2)
+        if rep2["valid"]:
+            return out2, rep2
+    out = {"placements": []}
+    return out, vcheck(inp, out)
+
+
+def solve(inp, time_limit=100.0, verbose=False, workers=None, t_start=None, reserve=2.0):
+    """time_limit là ngân sách end-to-end tính từ t_start (mặc định: lúc gọi solve).
+    reserve: giây dành cho kiểm lời giải + ghi file sau khi dừng tìm kiếm."""
+    t0 = time.time() if t_start is None else t_start
+    hard = t0 + time_limit - reserve  # coordinator dừng cứng tại đây
+    deadline = hard - 1.0  # worker dừng mềm sớm hơn để kịp gửi kết quả
     if workers is None:
         workers = max(1, min(12, (os.cpu_count() or 2) // 2))
+    results, log = [], []
     if workers == 1:
         results = [worker((inp, 0, deadline, -1))]
     else:
         for v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
             os.environ[v] = "1"  # tiến trình con kế thừa biến môi trường này
         ctx = mp.get_context("spawn")
-        with ctx.Pool(workers) as pool:
-            results = pool.map(worker, [(inp, w, deadline, 1) for w in range(workers)])
-    results = [r for r in results if r is not None]
-    if not results:
-        return {"placements": []}
-    best = max(results, key=lambda r: (r[0], r[1]))
+        q = ctx.Queue()
+        procs = [ctx.Process(target=_proc_main, args=(inp, w, deadline, 1, q), daemon=True) for w in range(workers)]
+        for p in procs:
+            p.start()
+        best_by = {}
+        finished = set()
+        while len(finished) < workers and time.time() < hard:
+            try:
+                kind, wid, r = q.get(timeout=max(0.01, min(0.5, hard - time.time())))
+            except queue.Empty:
+                if not any(p.is_alive() for p in procs) and q.empty():
+                    break  # mọi worker đã chết mà không gửi final
+                continue
+            if kind in ("ckpt", "final") and r is not None:
+                if wid not in best_by or (r[0], r[1]) > best_by[wid][:2]:
+                    best_by[wid] = r
+            if kind in ("final", "error"):
+                finished.add(wid)
+                if kind == "error":
+                    log.append(f"worker {wid}: {r}")
+        for p in procs:
+            if p.is_alive():
+                p.terminate()
+        for p in procs:
+            p.join(timeout=2)
+        results = list(best_by.values())
+        if len(finished) < workers:
+            log.append(f"{workers - len(finished)} worker không kịp kết thúc, đã dừng cứng")
+    out, rep = select_valid(inp, results, verbose)
     if verbose:
-        print(f"n={best[0]} length={-best[1]:.1f}mm cfg={best[3]} "
-              f"all={sorted((r[0] for r in results), reverse=True)} t={time.time() - t0:.1f}s", file=sys.stderr)
-    return best[2]
+        ns = sorted((r[0] for r in results if r is not None), reverse=True)
+        print(f"n={rep['n_strict']} all={ns} t={time.time() - t0:.1f}s {'; '.join(log)}", file=sys.stderr)
+    return out
 
 
-def dump(out, path):
+def dump(out, path, inp=None):
+    """Ghi JSON (làm tròn 9 chữ số, cấm NaN/Inf), ghi tạm rồi os.replace. Nếu có inp: đọc lại file tạm,
+    kiểm bằng validator; bản làm tròn lỗi thì ghi bản đủ chính xác; vẫn lỗi thì ghi bố cục rỗng."""
     def fmt(x):
         return float(f"{x:.9f}")
-    for p in out["placements"]:
-        if "vertices" in p:
-            p["vertices"] = [[fmt(x), fmt(y)] for x, y in p["vertices"]]
-        else:
-            p["center"] = [fmt(c) for c in p["center"]]
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(out, f)
+
+    def rounded(o):
+        ps = []
+        for p in o["placements"]:
+            q = dict(p)
+            if "vertices" in q:
+                q["vertices"] = [[fmt(x), fmt(y)] for x, y in q["vertices"]]
+            else:
+                q["center"] = [fmt(c) for c in q["center"]]
+            ps.append(q)
+        return {"placements": ps}
+
+    tmp = f"{path}.tmp{os.getpid()}"
+    for make in (lambda: rounded(out), lambda: out, lambda: {"placements": []}):
+        try:
+            cand = make()
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(cand, f, allow_nan=False)
+        except (ValueError, TypeError, KeyError) as e:  # NaN/Inf hoặc cấu trúc lạ: thử phương án sau
+            print(f"[dump] không ghi được: {e}", file=sys.stderr)
+            continue
+        if inp is None:
+            break
+        from validator import check as vcheck, load_json_strict
+        with open(tmp, encoding="utf-8") as f:
+            if vcheck(inp, load_json_strict(f.read()))["valid"]:
+                break
+        print("[dump] bản ghi không hợp lệ sau serialize, thử phương án dự phòng", file=sys.stderr)
+    os.replace(tmp, path)
 
 
 if __name__ == "__main__":
@@ -365,6 +492,14 @@ if __name__ == "__main__":
     ap.add_argument("-v", action="store_true")
     ap.add_argument("--workers", type=int, default=None)
     a = ap.parse_args()
-    inp = json.load(open(a.input, encoding="utf-8"))
-    out = solve(inp, a.time, a.v, a.workers)
-    dump(out, a.output)
+    from validator import load_json_strict
+    with open(a.input, encoding="utf-8") as f:
+        inp = load_json_strict(f.read())
+    try:
+        out = solve(inp, a.time, a.v, a.workers, t_start=T_ENTRY)
+    except Exception as e:  # lỗi bất ngờ: vẫn ghi lời giải hợp lệ (rỗng) thay vì không có file
+        print(f"solve lỗi: {type(e).__name__}: {e}", file=sys.stderr)
+        out = {"placements": []}
+    dump(out, a.output, inp)
+    if a.v:
+        print(f"wall={time.time() - T_ENTRY:.2f}s", file=sys.stderr)
