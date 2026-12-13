@@ -4,3 +4,6 @@ __pycache__/
 nesting/out/
 nesting/prof
 scratch_png.py
+nesting/results/runs/*/outputs/
+nesting/results/runs/*/logs/
+*.tmp[0-9]*

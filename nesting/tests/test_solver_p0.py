@@ -1,0 +1,108 @@
+"""P0 §3.4–3.5: deadline cứng, incumbent không mất khi worker lỗi/treo, xuất file đã kiểm.
+
+Các test này chạy solver thật (subprocess), mất khoảng 1–2 phút. Bỏ qua bằng: pytest -m "not slow".
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+import solver
+from validator import check, load_json_strict
+
+NEST = Path(__file__).resolve().parents[1]
+DATA = NEST.parent / "data" / "ITHackathon" / "train"
+MIXED = {"L": 6000, "W": 1500, "pieces": [
+    {"id": "R", "quantity": 2, "vertices": [[0, 0], [300, 0], [300, 200], [0, 200]]},
+    {"id": "L", "quantity": 1, "vertices": [[0, 0], [250, 0], [250, 60], [60, 60], [60, 220], [0, 220]]},
+    {"id": "C1", "quantity": 1, "radius": 120},
+    {"id": "C2", "quantity": 2, "radius": 15},
+]}
+TINY = {"L": 6000, "W": 1500, "pieces": [{"id": "c", "quantity": 40, "radius": 1}]}  # cận trên ~ 70 nghìn bộ
+
+
+def run_cli(tmp_path, inp, budget, workers=2, env_extra=None):
+    ip, op = tmp_path / "in.json", tmp_path / "out.json"
+    ip.write_text(json.dumps(inp))
+    env = dict(os.environ, **(env_extra or {}))
+    t = time.monotonic()
+    r = subprocess.run([sys.executable, "solver.py", str(ip), str(op), "--time", str(budget),
+                        "--workers", str(workers), "-v"], cwd=NEST, env=env, capture_output=True, text=True,
+                       encoding="utf-8", timeout=budget + 60)
+    wall = time.monotonic() - t
+    assert r.returncode == 0, r.stderr[-2000:]
+    out = load_json_strict(op.read_text(encoding="utf-8"))
+    return out, wall, r.stderr
+
+
+def test_select_valid_skips_invalid_candidate():
+    inp = {"L": 6000, "W": 1500, "pieces": [{"id": "C", "quantity": 1, "radius": 5}]}
+    bad = {"placements": [{"set_id": 1, "piece_id": "C", "center": [5, 5]},
+                          {"set_id": 2, "piece_id": "C", "center": [12, 5]}]}  # chồng nhau
+    good = {"placements": [{"set_id": 1, "piece_id": "C", "center": [5, 5]}]}
+    out, rep = solver.select_valid(inp, [(2, -20.0, bad, {}), (1, -10.0, good, {})])
+    assert out is good and rep["valid"]
+
+
+def test_select_valid_repairs_by_dropping_bad_sets():
+    inp = {"L": 6000, "W": 1500, "pieces": [{"id": "C", "quantity": 1, "radius": 5}]}
+    bad = {"placements": [{"set_id": 1, "piece_id": "C", "center": [5, 5]},
+                          {"set_id": 2, "piece_id": "C", "center": [12, 5]},
+                          {"set_id": 3, "piece_id": "C", "center": [100, 5]}]}
+    out, rep = solver.select_valid(inp, [(3, -100.0, bad, {})])
+    assert rep["valid"] and rep["n_strict"] == 1
+
+
+def test_select_valid_empty_fallback():
+    inp = {"L": 6000, "W": 1500, "pieces": [{"id": "C", "quantity": 1, "radius": 5}]}
+    out, rep = solver.select_valid(inp, [])
+    assert out == {"placements": []} and rep["valid"]
+
+
+def test_dump_rejects_nan(tmp_path):
+    inp = {"L": 6000, "W": 1500, "pieces": [{"id": "C", "quantity": 1, "radius": 5}]}
+    p = tmp_path / "o.json"
+    solver.dump({"placements": [{"set_id": 1, "piece_id": "C", "center": [float("nan"), 5.0]}]}, p, inp)
+    assert load_json_strict(p.read_text()) == {"placements": []}
+
+
+@pytest.mark.slow
+def test_cli_mixed_circles_valid_and_on_time(tmp_path):
+    out, wall, err = run_cli(tmp_path, MIXED, 15)
+    rep = check(MIXED, out)
+    assert rep["valid"] and rep["n_strict"] >= 10, (rep["n_strict"], err[-500:])
+    assert wall < 15 + 2.0, wall
+
+
+@pytest.mark.slow
+def test_cli_tiny_pieces_bounded(tmp_path):
+    out, wall, err = run_cli(tmp_path, TINY, 12)
+    assert check(TINY, out)["valid"]
+    assert wall < 12 + 2.0, wall
+
+
+@pytest.mark.slow
+def test_cli_worker_crash_keeps_other_worker(tmp_path):
+    out, wall, err = run_cli(tmp_path, MIXED, 12, env_extra={"NEST_FAULT": "crash:0"})
+    rep = check(MIXED, out)
+    assert rep["valid"] and rep["n_strict"] >= 1 and "worker 0" in err
+    assert wall < 12 + 2.0
+
+
+@pytest.mark.slow
+def test_cli_worker_hang_hard_stop_keeps_checkpoint(tmp_path):
+    out, wall, err = run_cli(tmp_path, MIXED, 12, env_extra={"NEST_FAULT": "hang:1"})
+    assert check(MIXED, out)["valid"] and check(MIXED, out)["n_strict"] >= 1
+    assert wall < 12 + 2.0, wall
+
+
+@pytest.mark.slow
+def test_cli_real_input_short_budget(tmp_path):
+    inp = load_json_strict((DATA / "set_000150.json").read_text(encoding="utf-8"))
+    out, wall, err = run_cli(tmp_path, inp, 10)
+    assert check(inp, out)["valid"]
+    assert wall < 10 + 2.0, wall

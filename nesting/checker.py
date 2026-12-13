@@ -1,4 +1,8 @@
-"""Checker hình học vector, mô phỏng đúng quy tắc chấm của đề thi IT Hackathon 2026.
+"""Checker hình học vector, mô phỏng quy tắc chấm của đề thi IT Hackathon 2026.
+
+Từ P0 (14/12/2026): `check` chuyển sang validator.py (broad-phase AABB thật có bán kính, schema chặt,
+điểm strict). Hàm cũ giữ nguyên dưới tên `check_b0` CHỈ để test hồi quy ghi nhận lỗi bỏ sót hình tròn;
+không dùng check_b0 làm oracle.
 
 Dùng:  python checker.py input.json output.json
 """
@@ -41,7 +45,8 @@ def fit_rigid(src, dst):
     return np.stack([fitted.real, fitted.imag], axis=1), dev
 
 
-def check(inp, out):
+def check_b0(inp, out):
+    """B0 (lỗi): bỏ sót va chạm có hình tròn, phụ thuộc thứ tự placements. Xem tests/test_validator.py."""
     L, W = inp["L"], inp["W"]
     types = {p["id"]: p for p in inp["pieces"]}
     set_area = sum(p["quantity"] * piece_area(p) for p in inp["pieces"])
@@ -127,9 +132,17 @@ def check(inp, out):
     }
 
 
+def check(inp, out):
+    """Kiểm lời giải bằng validator độc lập. Giữ các khóa cũ (valid, n, WA, utilization, set_area, errors)."""
+    from validator import check as vcheck
+    return vcheck(inp, out)
+
+
 if __name__ == "__main__":
-    inp = json.load(open(sys.argv[1], encoding="utf-8"))
-    out = json.load(open(sys.argv[2], encoding="utf-8"))
+    from validator import load_json_strict
+    sys.stdout.reconfigure(encoding="utf-8")
+    inp = load_json_strict(open(sys.argv[1], encoding="utf-8").read())
+    out = load_json_strict(open(sys.argv[2], encoding="utf-8").read())
     res = check(inp, out)
     print(json.dumps({k: v for k, v in res.items() if k != "errors"}, ensure_ascii=False))
     for e in res["errors"][:30]:

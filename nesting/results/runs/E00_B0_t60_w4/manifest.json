@@ -1,0 +1,31 @@
+{
+ "run_id": "E00_B0_t60_w4",
+ "started": "2026-12-14 00:56:27",
+ "solver_dir": "J:\\vi\\AI_Competition\\IT Hackathon\\wt_b0\\nesting",
+ "solver_src_sha256": {
+  "checker.py": "b67c53080b483477a6dbeb324ecbf52fbd2d7b6247244f58c46419047a9d57ab",
+  "compact.py": "da0f537183a8b1f6f7eac53f33c32b5728b2bd66aa6ee9f12086768d7e8c9cc0",
+  "exp.py": "b9ce23c48d97d16fd000fb2e22e342ec095d542f207b83d2a418a7f095b78d2e",
+  "render.py": "fe7350070b7a130adfe654f6c34102932228dc991f876dd579ab2658601161bb",
+  "run_batch.py": "6318b85bc0eac4a1a6725df533927efd2960074ea9b086e68796172d2d2dc29d",
+  "solver.py": "0382cd1216b349f3028b0fa6d88e659ecb957bed62cfdd4ca4dfe8e7b82c8efc"
+ },
+ "inputs": "legacy20",
+ "n_inputs": 20,
+ "time": 60.0,
+ "workers": 4,
+ "extra": [],
+ "hard_timeout": 120.0,
+ "note": "B0 nguyên trạng, tái lập batch.csv trên laptop i5-1135G7 8 luồng",
+ "env": {
+  "python": "3.11.8 (tags/v3.11.8:db85d51, Feb  6 2024, 22:03:32) [MSC v.1937 64 bit (AMD64)]",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "cpu": "Intel64 Family 6 Model 140 Stepping 1, GenuineIntel",
+  "logical_cpus": 8,
+  "ram_gb": 7.7,
+  "numpy": "2.4.6",
+  "scipy": "1.17.1",
+  "shapely": "2.2.0",
+  "geos": "3.14.1"
+ }
+}

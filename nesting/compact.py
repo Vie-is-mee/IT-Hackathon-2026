@@ -13,7 +13,7 @@ import shapely
 from shapely import contains_xy
 from shapely.geometry import Point, Polygon
 
-from solver import GAP, SAFETY
+from solver import GAP, SAFETY, circle_cover, safe_quad_segs
 
 MIN_D = GAP + SAFETY
 MAX_STEP = 8.0
@@ -129,9 +129,15 @@ class Layout:
         grid = np.zeros((pk.gy, pk.gx), np.float32)
         buf = GAP / 2 + SAFETY + res * math.sqrt(2) / 2
         frontier = P
+        qs = safe_quad_segs(buf)
         for g, r in zip(self.geoms, self.rad):
-            shape = g.buffer(r + buf, quad_segs=8)
-            bx0, by0, bx1, by1 = shape.bounds
+            if r:  # hình tròn: mặt nạ chính xác (P0: buffer quad_segs=8 thiếu phủ tới ~1 mm khi r=200)
+                shape = None
+                cx, cy = g.x, g.y
+                bx0, by0, bx1, by1 = cx - r - buf, cy - r - buf, cx + r + buf, cy + r + buf
+            else:
+                shape = g.buffer(buf, quad_segs=qs)
+                bx0, by0, bx1, by1 = shape.bounds
             c0 = max(0, int(math.floor(bx0 / res)) + P - 1)
             c1 = min(pk.gx, int(math.ceil(bx1 / res)) + P + 1)
             r0 = max(0, int(math.floor(by0 / res)) + P - 1)
@@ -139,7 +145,8 @@ class Layout:
             xs = (np.arange(c0, c1) - P + 0.5) * res
             ys = (np.arange(r0, r1) - P + 0.5) * res
             X, Y = np.meshgrid(xs, ys)
-            grid[r0:r1, c0:c1] += contains_xy(shape, X, Y)
+            cover = circle_cover(X, Y, cx, cy, r + buf) if shape is None else contains_xy(shape, X, Y)
+            grid[r0:r1, c0:c1] += cover
             frontier = max(frontier, c1)
         return grid, frontier
 
