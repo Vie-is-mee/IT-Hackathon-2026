@@ -11,7 +11,8 @@
 
 ## Bản tốt nhất đã kiểm
 - **B0** (tag `B0`): baseline gốc. Hợp lệ trên legacy20 nhưng có lỗi an toàn với hình tròn + không có cận thời gian cứng.
-- **B0-fixed** (`dev/p0`): xem Decision Log mục E00/P0-03 cho số liệu và trạng thái gate.
+- **B0-fixed** (`dev/p0`): **bản hiện hành**, đã qua gate P0. legacy20 @60 s, 4 worker, laptop: 20/20 hợp lệ, tổng n 341,
+  tổng WA_strict 52.635.085,01 mm², wall max 57,5 s (B0: n 339, wall max 76,8 s). Chi tiết: `05_DECISION_LOG.md` E00a–c.
 
 ## Tái lập
 ```bash
@@ -23,7 +24,12 @@ python benchmarks/run_bench.py --run-id <ID> --solver-dir ../../wt_b0/nesting --
 ```
 
 ## Việc đang chờ / 3 hành động kế tiếp
-(xem cuối file — cập nhật mỗi phiên)
+1. **E01-profile** (≤ 15 phút, legacy20 3 file): đo thời gian theo giai đoạn (Orientation, FFT window, full scan, compact, raster, validate)
+   và RSS từng tiến trình → xác định nút thắt trước khi chọn hướng tối ưu.
+2. **E00d — baseline dev60** cho B0-fixed @60 s, 4 worker (~63 phút, cần user đồng ý vì > 1 giờ CPU): làm mốc so sánh cho E01–E03.
+3. **E01/E02 smoke trên legacy20** (mỗi cấu hình ~20 phút): res 3 vs 4 cố định; `n_extra` 4/8 góc. Chỉ đưa cấu hình không tệ hơn lên dev60.
+
+Việc khác đã ghi: fast path mảnh nhỏ (P2), sửa XSS web (P3), đọc toàn văn R3/R4/R5 (nâng mức bằng chứng).
 
 ## Giả định đang dùng
 1. Điểm strict (mọi lỗi ⇒ WA = L·W) cho đến khi BTC trả lời.

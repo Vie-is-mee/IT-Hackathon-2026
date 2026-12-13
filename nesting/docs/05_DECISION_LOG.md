@@ -26,5 +26,72 @@ Không viết lại lịch sử: mục sai thì thêm mục đính chính mới.
   coordinator dừng cứng tại `T_ENTRY + T − 2 s`; `select_valid`; `dump` ghi tạm → đọc lại → kiểm → `os.replace`; CLI đo từ `T_ENTRY`.
 - Test: `tests/test_solver_p0.py` — kết quả ở mục E00 bên dưới.
 
-### 2026-12-14 · E00 · Tái lập B0 trên laptop (legacy20, --time 60, 4 worker)
-- Run: `results/runs/E00_B0_t60_w4/` — (điền sau khi chạy xong)
+### 2026-12-14 · E00a · Tái lập B0 trên laptop (legacy20, --time 60, 4 worker)
+- Run: `results/runs/E00_B0_t60_w4/` (solver = worktree `wt_b0`, tag B0). Laptop i5-1135G7 4C/8T, 7,7 GB.
+- Kết quả: 20/20 hợp lệ (strict), **tổng n = 339** (CSV cũ trên máy 16 CPU: 337; +1 ở 000400 và 000600, còn lại trùng),
+  tổng WA_strict = 53.096.818,92 mm²; wall mean 56,6 s, **max 76,8 s (set_000250) dù `--time 60`** → xác nhận thực tế lỗi thiếu
+  cận thời gian cứng (`deadline + 15` ở lượt đầu + `pool.map` chờ mọi worker). RSS đỉnh 957 MB (set_000750).
+- Nhận xét: B0 dừng theo đồng hồ nên n dao động ±1 giữa máy/lần chạy; hiệu ứng nhỏ cần ≥ 2–3 lần chạy mới kết luận.
+
+| test | n CSV cũ (16 CPU) | n laptop | U | wall (s) | RSS (MB) |
+|---|---|---|---|---|---|
+| 000000 | 26 | 26 | 35 | 55.5 | 475 |
+| 000050 | 16 | 16 | 23 | 49.3 | 646 |
+| 000100 | 15 | 15 | 21 | 62.2 | 614 |
+| 000150 | 7 | 7 | 10 | 52.9 | 792 |
+| 000200 | 18 | 18 | 24 | 61.5 | 566 |
+| 000250 | 31 | 31 | 42 | **76.8** | 730 |
+| 000300 | 16 | 16 | 21 | 61.5 | 756 |
+| 000350 | 8 | 8 | 12 | 58.9 | 742 |
+| 000400 | 27 | 28 | 36 | 61.9 | 513 |
+| 000450 | 24 | 24 | 36 | 62.7 | 530 |
+| 000500 | 9 | 9 | 12 | 52.1 | 821 |
+| 000550 | 9 | 9 | 12 | 46.3 | 703 |
+| 000600 | 27 | 28 | 37 | 61.7 | 537 |
+| 000650 | 14 | 14 | 18 | 61.7 | 766 |
+| 000700 | 24 | 24 | 34 | 46.6 | 531 |
+| 000750 | 7 | 7 | 11 | 40.6 | 957 |
+| 000800 | 12 | 12 | 17 | 46.8 | 794 |
+| 000850 | 12 | 12 | 16 | 54.8 | 844 |
+| 000900 | 15 | 15 | 20 | 61.6 | 903 |
+| 000950 | 20 | 20 | 28 | 56.8 | 693 |
+
+### 2026-12-14 · E00b · Input tổng hợp có hình tròn / mảnh tí hon (B0 vs B0-fixed, --time 30, 4 worker, 1 lần chạy)
+Input ở `runs_tmp/synth/` (ngoài repo): `mixed` (2 chữ nhật, chữ L, tròn r=120, 2 tròn r=15), `bigc` (tròn r=200 + 3 tròn r=40),
+`tiny` (40 tròn r=1/bộ, U = 71.619).
+
+| input | B0 n / wall / RSS | B0-fixed n / wall / RSS | hợp lệ |
+|---|---|---|---|
+| mixed | 38 / 20,2 s / 348 MB | 38 / 16,9 s / 408 MB | cả hai |
+| bigc | 52 / 17,7 s / 346 MB | 52 / 14,8 s / 349 MB | cả hai |
+| tiny | **0 / 46,5 s (vượt 16,5 s) / 1.468 MB** | 93 / 27,6 s / 295 MB | cả hai |
+
+- Chưa tái hiện được lời giải B0 sai do raster tròn (bố cục thực tế không chạm vùng thiếu phủ) → giữ là **giả thuyết**; bản sửa vẫn
+  cần vì chứng minh an toàn đã hỏng và validator cuối là lưới an toàn.
+- `tiny`: 93 bộ vẫn rất xa cận trên → cần fast path lưới đều cho mảnh nhỏ (P2), chưa làm.
+- Test subprocess (`pytest -m slow`): 5/5 pass — worker crash giữ kết quả worker khác, worker treo bị dừng cứng và checkpoint được dùng,
+  wall < T + 2 s ở mọi ca.
+
+### 2026-12-14 · E00c · B0-fixed trên legacy20 (--time 60 end-to-end, 4 worker, commit 26e6f93)
+- Run: `results/runs/E00_B0fixed_t60_w4/`. So với E00a (cùng máy, cùng worker, cùng `--time`, 1 lần chạy mỗi bên):
+
+| | B0 (E00a) | B0-fixed (E00c) |
+|---|---|---|
+| hợp lệ strict / timeout | 20/20 / 0 | 20/20 / 0 |
+| tổng n | 339 | **341** (thắng 2: 000250 31→32, 000450 24→25; hòa 18; thua 0) |
+| tổng WA_strict (mm²) | 53.096.818,92 | **52.635.085,01** (−461.733,91) |
+| wall mean / max (s) | 56,6 / **76,8** | 46,0 / **57,5** |
+| RSS đỉnh mean / max (MB) | 696 / 957 | 829 / 1.344 |
+
+- Diễn giải: P0 không đổi thuật toán tìm kiếm; +2 bộ **không được tính là cải tiến thuật toán** (1 lần chạy, B0 dao động ±1).
+  Điều chắc chắn: thời gian nay nằm dưới ngân sách ở mọi ca (B0 vượt 16,8 s), và không hồi quy n trên ca nào.
+- RSS tăng ~19% trung bình: chưa rõ nguyên nhân; máy đo chỉ còn ~1 GB RAM trống nên RSS nhiễu (Windows cắt working set). Mở việc profile RSS từng tiến trình ở E01.
+- Thời gian ngắn hơn ở nhiều ca vì `--time` nay tính end-to-end và trừ 2 s dự phòng; worker kết thúc sớm khi improve không thêm được bộ (như B0).
+
+### 2026-12-14 · GATE P0 — ĐẠT (có điều kiện)
+- [x] Test hồi quy + vi sai: `python -m pytest` 126/126 pass (121 nhanh + 5 subprocess).
+- [x] 20 lời giải cũ vẫn hợp lệ; fixture sai đều fail, không phụ thuộc thứ tự.
+- [x] File đầu ra được đọc lại và kiểm trước khi `os.replace`; crash/treo/mảnh tí hon fallback đúng, wall < T + 2 s.
+- [x] Benchmark strict có artifact (E00a, E00c).
+- Điều kiện còn mở: (1) đo overhead/RSS trên máy gần máy chấm; (2) RSS tăng chưa giải thích; (3) chưa tái hiện lời giải B0 sai do raster tròn.
+- Quyết định: **KEEP B0-fixed** làm bản hợp lệ hiện hành (nhánh `dev/p0`), B0 giữ ở tag để rollback. Được phép sang Stage 2 (E01–E03).
