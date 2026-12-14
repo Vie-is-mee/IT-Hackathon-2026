@@ -1,6 +1,6 @@
 # 07 — HANDOFF ĐẦY ĐỦ CHO AGENT TIẾP THEO (đọc file này trước tiên)
 
-> **Cập nhật lần cuối:** 15/12/2026 ~00:35 (GMT+7) · người viết: Claude Code (Opus 5.5) · nhánh `dev/p0`
+> **Cập nhật lần cuối:** 15/12/2026 ~00:45 (GMT+7) · người viết: Claude Code (Opus 5.5) · nhánh `dev/p0`
 > File này tự đủ ngữ cảnh. Các file khác: `05_DECISION_LOG.md` (nhật ký thí nghiệm chi tiết, nguồn sự thật về số liệu),
 > `06_HANDOFF_AND_STATUS.md` (tóm tắt ngắn), `02_RESEARCH_MATRIX.md` (nguồn paper R1–R10), `03_EXPERIMENT_PROTOCOL.md`.
 > Quy ước: agent nào làm tiếp thì **cập nhật mục 0, 6, 7, 8** của file này sau mỗi mốc (kết quả mới, job mới, quyết định mới).
@@ -17,8 +17,10 @@
 - **Hướng mới đang kiểm (E15, commit 9818f2f):** engine **sparrow** (SOTA nesting mã nguồn mở, MIT) qua gói Python
   `spyrrow`, bật bằng `--override '{"engine": "sparrow"}'`. Cục bộ 6 ca dev2: **100 → 107 bộ** (+7%), mọi lời giải hợp lệ.
   **Chưa là mặc định** — chờ A/B Kaggle E15.
-- **Phát hiện mới nhất (E16, cục bộ, chưa A/B):** giới hạn góc xoay về **{0, 90, 180, 270}** ("ortho4") cho sparrow chiều
-  dài ngắn hơn xoay tự do 1,4–4,6% ở **8/8 cặp (4 ca × 2 seed)**. Chưa đưa vào engine; đang đo thêm mrr4/mix8.
+- **Phát hiện mới nhất (E16, cục bộ):** giới hạn góc xoay (ortho4 / mrr4 / mix8) cho sparrow chiều dài ngắn hơn xoay tự do
+  1,4–5,5% ở mọi ca × seed. Engine giờ có `sp_orient` (mặc định **mrr4** = 4 góc vuông quanh hộp bao nhỏ nhất). Ca 923:
+  33 bộ (C1: 30). Đang A/B trên Kaggle (E17).
+- E14: `rr` chỉ +1 / 60 trên dev2 ⇒ phần tăng của C1 gần như từ `inc`.
 - **Hạn:** nộp vòng loại **20/12/2026 23:59**. Mã được tag lúc hết giờ là bản chấm.
 
 ## 1. Vị trí, môi trường, quy tắc bắt buộc
@@ -68,7 +70,7 @@
   - **Không nhúng wheel vào notebook**: notebook 5 MB bị lỗi 400, nên phải dùng dataset.
   - Cell cài spyrrow sẽ `import spyrrow` để fail sớm.
   - Kết quả nằm ở `results.tgz` (chứa `results/runs/<RUN>/records.jsonl`).
-- Thu kết quả:
+- Thu kết quả (tar trên Windows cần `--force-local` vì đường dẫn có `I:`):
   ```bash
   KAGGLE_CONFIG_DIR=J:/.kaggle/account_khiem kaggle kernels output khiemvn/<slug> -p <dir>
   ```
@@ -122,7 +124,8 @@ Dữ liệu train (đo 15/12):
 | E13 | holdout150: B0-fixed vs inc+rr | **2.511 → 2.585 (+74, 70 / 0)**, 150 / 150 hợp lệ | **C1 = mặc định** |
 | Chẩn đoán | worker inc+rr | mỗi worker chỉ **1–2 lượt greedy / 40 s**, R&R 2–9 lần thử | tìm kiếm quá nông ⇒ cần bộ máy va chạm nhanh |
 | E15-proto | sparrow leo thang n (cục bộ, 6 ca dev2, 95 s) | 6→7, 16→17, 9→10, 13→14, 26→28, 30→31 (100 → 107), strict hợp lệ; n+1 thất bại còn dài hơn L 1,5–5,9% | đưa vào engine tùy chọn; chờ A/B |
-| E16 (đang) | biến thể sparrow (n = n_đạt + 1, 40 s, đo chiều dài) | **ortho4 < free ở 8/8**, ngắn hơn 1,4–4,6%; ca 923 ortho4 xếp 32 bộ dài 5.878 < 6.000; deg45 kém ortho4; deg180 lẫn lộn | đang đo mrr4 / mix8, rồi o4x2 / o4x4 (song song nhiều seed) |
+| E14 | dev2: inc vs inc+rr (Kaggle) | 1.018 → 1.019 (1 / 0) | rr đóng góp nhỏ |
+| E16 | biến thể góc sparrow (n = n_đạt + 1, 40 s, đo chiều dài, 4 ca × 2 seed) | giới hạn góc thắng free mọi ca (−1,4…−5,5%); mrr4 ≈ ortho4 ≈ mix8 (khác biệt trong nhiễu) | `sp_orient` mặc định mrr4; A/B ở E17 |
 
 Bài học rút ra:
 1. Đo chẩn đoán trước khi tinh chỉnh. Chẩn đoán "1–2 lượt greedy" mới cho thấy tinh chỉnh tham số là đường cụt.
@@ -154,16 +157,17 @@ Biến thể trong `sparrow_params.py`:
 
 | Job | Tài khoản / kernel | Nội dung | Đẩy lúc | Trạng thái | Thu kết quả |
 |---|---|---|---|---|---|
-| E14 | nguyenminhtric `nest-e14-rr-dev2-h1/h2` | dev2 60 ca: A `{"inc": true}` vs B `{"inc": true, "rr": true}` (đo riêng rr) | 14/12 23:12 | RUNNING (00:23) | run `E14_A_inc_dev2_t100`, `E14_B_incrr_dev2_t100` |
+| E14 | nguyenminhtric | dev2: inc vs inc+rr | 14/12 23:12 | **XONG, đã gộp + ghi log** | — |
 | E15 | khiemvn `nest-e15-sparrow-dev2-p1/p2/p3` | dev2 3 × 20 ca: A = C1 mặc định vs B = `{"engine": "sparrow"}` (xoay tự do, start 0,5) | 14/12 23:59 | RUNNING (00:23), dự kiến xong ~01:10 | run `E15_A_c1_dev2_t100`, `E15_B_sparrow_dev2_t100` |
-| E16 | cục bộ (nền) | mrr4 / mix8 × 2 seed × 4 ca | 15/12 ~00:25 | đang chạy | `results/exp/E16_sparrow_params.jsonl` |
+| E16 | cục bộ | biến thể góc | 15/12 | **XONG** | `results/exp/E16_sparrow_params.jsonl` |
+| E17 | nguyenminhtric `nest-e17-orient-dev2-h1/h2` | dev2 2 × 30 ca: A `{"engine": "sparrow", "sp_orient": "free"}` vs B `{"engine": "sparrow", "sp_orient": "mrr4"}` | 15/12 00:37 | đã đẩy, dự kiến xong ~02:20 | run `E17_A_spfree_dev2_t100`, `E17_B_spmrr4_dev2_t100` (dataset `nguyenminhtric/nest-wheels` đã tạo) |
 
 ## 7. Việc tiếp theo (theo thứ tự ưu tiên)
 
 1. **Thu E14, E15**: tải output, gộp records, chạy `compare_runs.py`, ghi vào 05 + mục 4 / 6 ở đây.
    - Nếu E15 B thắng rõ (sign test, 0 lỗi strict, wall max < 100 s): chuẩn bị đổi mặc định sang engine sparrow.
-2. **Chọn cấu hình góc** từ E16 (ortho4 / mrr4 / mix8) rồi thêm tham số `sp_orient` vào `sparrow_engine.ladder`
-   (mặc định chọn theo E16). Xong thì chạy **E17**: A / B trên dev2 giữa sparrow-free và sparrow-<góc tốt nhất>.
+2. **Thu E17** (sparrow-free vs sparrow-mrr4). Nếu mrr4 thắng thì cấu hình chốt = engine sparrow + mrr4.
+   - Lưu ý: E15 nhánh B dùng xoay tự do (code lúc đẩy). Tổng hợp C1 → sparrow-mrr4 ≈ E15 + E17.
 3. Đo `o4x2` / `o4x4` (song song nhiều seed) để biết có nên chạy song song ở bước n khó không.
 4. **Xác nhận cuối trên `holdout2`** (152 ca, dùng 1 lần): C1 vs engine sparrow cấu hình chốt.
    - Đạt thì đổi `DEFAULT_CFG` thành `{"engine": "sparrow", ...}`, giữ đường cũ làm fallback.
