@@ -1,0 +1,12 @@
+{
+ "run_id": "E05a_default_t240",
+ "cases": 20,
+ "invalid": 0,
+ "timeouts": 0,
+ "total_n_strict": 343,
+ "total_WA_strict": 51489053.25781247,
+ "wall_max": 144.83582022500013,
+ "wall_mean": 123.85002174694998,
+ "wall_p95": 144.83582022500013,
+ "peak_rss_mb_max": 1740.3828125
+}
