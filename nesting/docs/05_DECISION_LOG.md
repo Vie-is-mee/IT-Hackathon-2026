@@ -182,3 +182,86 @@ Input ở `runs_tmp/synth/` (ngoài repo): `mixed` (2 chữ nhật, chữ L, tr�
   - 000250: 2 worker chỉ có checkpoint (một worker kẹt ở lượt greedy chậm, chỉ 19 bộ) — đúng cơ chế P0-04, không mất lời giải.
 - Kết luận: `improve` có ích (+1 ở 15% ca) nhưng thời gian dành cho nó bị greedy lấn. Giả thuyết E03b: chặn lượt greedy mới khi
   thời gian còn lại < thời gian ước của một lượt (dựa trên lượt trước) để `improve` có đủ ~45% ngân sách. Cần ≥ 3 lần lặp để đánh giá.
+
+### 2026-12-14 · A04 · Diện tích hao nằm ở đâu? (phân tích output E00e, không chạy solver) — **đổi hướng lộ trình**
+- Câu hỏi phản biện: n chỉ đạt 73% cận trên U (338/465), độ phủ trung bình 0,70. Phần hao do raster bảo thủ (đệm
+  g/2 + 0,02 + h√2/2 ≈ 3,35 mm mỗi phía ở res 4) hay do chất lượng sắp xếp?
+- Đo (`experiments/gap_stats.py`): khoảng cách tới mảnh gần nhất có **trung vị 1,02 mm** ở 19/20 ca (p10–p90 1,02–1,03) — bước nén
+  vector đã kéo mảnh sát nhau ⇒ **giả thuyết "đệm raster gây hao" bị bác bỏ**. Ngoại lệ 000900: trung vị 4,35 mm (nén không
+  kịp chạy?) — theo dõi riêng.
+- Đo (`experiments/waste_stats.py`): mật độ trong phần chiều dài đã dùng chỉ **0,67–0,77**; mảnh khá lồi (diện tích/bao lồi
+  0,76–0,92); dải thừa cuối tấm 11–638 mm. ⇒ Hao chủ yếu ở **chất lượng tìm kiếm bố cục** (BLF tham lam 4–8 góc, không tìm kiếm
+  cục bộ toàn cục), không ở hình học kiểm va chạm.
+- Hệ quả lộ trình: ưu tiên kỹ thuật tìm kiếm có bằng chứng cho mật độ cao — họ overlap minimization + GLS (R3 đã đọc toàn văn,
+  mức F). E04 = chèn bộ n+1 cho phép chồng lấn rồi khử chồng lấn bằng GLS trên đúng raster bảo thủ (chồng lấn 0 ⇒ hợp lệ theo
+  cùng lập luận P0). R6 (Egeblad 2007) không lấy được toàn văn/abstract (nhà xuất bản chặn, không bản mở) ⇒ không dùng làm căn cứ chi tiết.
+- Hạ tầng: benchmark chuyển sang notebook Kaggle CPU private (`benchmarks/kaggle/build_kernel.py`, dataset private
+  `nest-train-data`) để giảm nhiễu máy và chạy song song; laptop chỉ smoke test.
+
+### 2026-12-14 · E04-proto · Prototype OMP+GLS trên raster (`experiments/omp_proto.py`) — đang đo
+- Kế thừa R3: hàm phạt chồng lấn có trọng số theo cặp α_ij (khởi 1), cập nhật (14) α_ij += f_ij / max f khi kẹt; fast local
+  search (chỉ xét mảnh đang chồng lấn, kích hoạt hàng xóm trước/sau khi di chuyển); Alg.2 line search ngang/dọc luân phiên,
+  có vị trí không chồng thì lấy trái/thấp nhất; Alg.3 thử mọi góc theo thứ tự ngẫu nhiên.
+- Lệch có chủ đích: f_ij = số ô raster chồng lấn (R3 dùng độ xuyên ngang/dọc); line search tính bằng FFT 1D theo trục dài trên dải
+  chứa mảnh (R3 dùng double scanline + corner detection); chèn mảnh mới vào vị trí ít chồng lấn nhất trên cả tấm.
+- Smoke 000150 (laptop, 30 s, 1 tiến trình): bản cửa sổ 2D bán kính 160 mm kẹt (1532 → 124 ô sau 1.367 bước) vì không đưa mảnh đi
+  xa được ⇒ đổi sang line search toàn chiều như R3 (`omp1d`); thêm biến thể chèn từng mảnh + GLS ngay (`omp1dp`).
+- Đo trên Kaggle (CPU 4 nhân, 4 ca song song, mỗi ca 1 tiến trình, 60 s, cùng greedy cấu hình 0 ⇒ n_greedy giống nhau):
+
+| mode | tổng n legacy20 | số ca thêm được bộ |
+|---|---|---|
+| `improve` (hiện hành: nén vector + nhồi) | **335** | 4 (000000, 000450, 000600, 000650) |
+| `omp` (cửa sổ 2D) | 331 | 0 |
+| `omp1d` (line search toàn chiều, R3 Alg.2) | 331 | 0 |
+| `omp1dp` (chèn từng mảnh + GLS) | 331 | 0 (thường kẹt ở 1–8 ô chồng lấn cuối) |
+
+- **REJECT** họ OMP-trên-raster-res-4. Phản biện nguyên nhân (có số đo):
+  1. Raster bảo thủ làm phình diện tích mảnh: đệm 3,35 mm/phía ở res 4 ⇒ +9–14% diện tích (đo bằng buffer shapely trên 10 file;
+     mức cần thiết cho khe 1 mm chỉ +1,3–2,1%; res 2 ⇒ +5–8%). `improve` làm việc trên hình chính xác nên thắng dù thuật toán đơn giản.
+     Kết luận A04 "đệm không gây hao" chỉ đúng cho **lời giải cuối** (đã nén vector), sai cho **pha tìm kiếm** — sửa lại ở đây.
+  2. Python quá chậm cho GLS: 4–7 ms/bước, ~5.000 bước/45 s, vòng CDH thứ 2 chưa hội tụ; R3 chạy C với k_max = 200 vòng CDH.
+- Bài học: trước khi cài thuật toán tìm kiếm mạnh, phải kiểm **biểu diễn hình học** mà nó chạy trên có để lại đủ dư địa không
+  (ở đây 9–14% diện tích bị khóa bởi phần đệm raster ≈ cỡ 1 bộ cần thêm). Câu hỏi kế: độ phân giải có phải nút thắt thật? ⇒ E05.
+
+### 2026-12-14 · E05 · Chẩn đoán trần độ phân giải (Kaggle CPU, legacy20, 240 s, 4 worker) — đang chạy
+- E05a mặc định (res 4/3) vs E05b `--override '{"res": 2.0}'`, cùng ngân sách dài 240 s (`run_bench --hard-timeout 300`, chỉ chẩn
+  đoán; không phải cấu hình nộp). Nếu res 2 thắng rõ ở ngân sách dài ⇒ đáng đầu tư tăng tốc để res mịn chạy kịp 100 s; nếu không ⇒ bỏ.
+
+### 2026-12-14 · E03b · `greedy_guard` (chặn lượt greedy mới khi dự đoán vượt mốc 40%) — **REJECT (giữ cờ, mặc định tắt)**
+- Laptop rảnh (không Chrome), legacy20, 60 s, 4 worker, xen kẽ guard r1 → mốc r3 → guard r2:
+
+| run | tổng n | khác mốc |
+|---|---|---|
+| E00e / E03a / E03b_base_r3 (mốc, 3 lần) | 338 / 338 / 338 | — (3 lần **trùng từng ca**) |
+| E03b_guard_r1 | 338 | 000200 +1, 000400 −1 |
+| E03b_guard_r2 | 338 | 000200 +1, 000600 −1 |
+
+- Hiệu ứng ròng 0; +1 ở 000200 lặp lại nhưng bị trả bằng −1 ở ca khác ⇒ không đủ bằng chứng để đổi mặc định.
+- Bài học đo đạc: khi máy rảnh, mốc **tất định trên thực tế** (3 lần trùng hệt) ⇒ nhiễu ±1–4 ở E00f là do tải máy, không do solver.
+  Vẫn đo quyết định chính trên Kaggle (máy đồng nhất, chạy song song).
+
+### 2026-12-14 · E06 · Greedy BL trên NFP chính xác (pyclipper Minkowski) — **REJECT (quá chậm trong Python)**
+- `experiments/nfp_blf.py`: NFP = (A ⊕ đĩa g+SAFETY) ⊕ (−B) bằng `pyclipper.MinkowskiSum` + lấp lõi; vị trí = IFP − ∪NFP (Clipper).
+- 000150: **0,45 s/NFP** (A phình có nhiều đỉnh cung × B tới 96 đỉnh ⇒ hàng nghìn tứ giác cần hợp); 90 s chưa xếp xong bộ đầu.
+  Số cặp (loại × góc)² ≈ 10⁴ ⇒ không thể trong 100 s. Muốn theo hướng này cần phân rã lồi + cache theo cặp — để sau, chi phí cao.
+
+### 2026-12-14 · E07 · Nén chính xác từng mảnh ngay khi đặt (`Packer.run_inc`) — **ứng viên mạnh, đang xác nhận (E08)**
+- Căn cứ: R3 Alg.5 (Construct = đặt rồi Compact trượt trái/xuống luân phiên); nguyên nhân gốc đo ở E04 (raster res 4 làm mảnh
+  phình 9–14% trong pha tìm kiếm). Cách làm: raster chọn chỗ như cũ ⇒ trượt chính xác trái→xuống→trái (khoảng cách thật ≥ g+SAFETY)
+  ⇒ đóng dấu lại lưới bằng **hình thật đã trượt** (mặt nạ như `Layout.raster`, cùng lập luận an toàn P0) ⇒ mảnh sau thấy chỗ trống thật.
+- Prototype (`experiments/inc_compact.py`, Kaggle, legacy20, 60 s, 1 tiến trình, cấu hình 0):
+
+| mode | n greedy | n cuối |
+|---|---|---|
+| greedy + `improve` (hiện hành) | 331 | 335 |
+| `inc` (không improve) | **339** | **339** |
+| `inc` + improve | 339 | 339 |
+
+  Thắng 5 ca (000100 +1, 000400 +2, 000450 +1, 000700 +1, 000000/000600/000650 bằng improve), thua 000250 −1 (837 mảnh, `inc`
+  chạm hạn 60 s). 20/20 hợp lệ. `inc` thường xong ở 14–41 s ⇒ còn thời gian cho multi-start.
+- Tích hợp (cờ, mặc định tắt): `Packer.run_inc` + `to_output_mm`, `compact.improve_layout` (+ `Layout.from_mm`), worker đọc
+  `cfg["inc"]` (`--override '{"inc": true}'`). Input có hình tròn ⇒ `run_inc` quay về `run()` (chưa hỗ trợ trượt tròn).
+  121 test nhanh pass. Smoke laptop 000400: `--time 40` chỉ n = 16 (4 worker song song chưa xong lượt nào) nhưng `--time 100` n = 29
+  (mốc 60 s: 28) ⇒ **nhạy với ngân sách**; phải đo ở đúng ngân sách triển khai.
+- E08 (đang chạy, Kaggle): dev60 (chưa dùng khi phát triển E07 ⇒ kiểm tổng quát hóa), `--time 100`, A mặc định vs B `inc`,
+  ghép cặp cùng máy theo từng ca, đảo thứ tự AB/BA (`benchmarks/ab_interleave.py`), 2 kernel × 30 ca.

@@ -37,6 +37,14 @@ class Layout:
             lay.add_set(k, full[s], pk.res)
         return lay
 
+    @classmethod
+    def from_mm(cls, pk, full_mm):
+        """Từ kết quả Packer.run_inc (tọa độ mm)."""
+        lay = cls(pk)
+        for k, s in enumerate(sorted(full_mm)):
+            lay.add_set(k, full_mm[s], 1.0)
+        return lay
+
     def n_sets(self):
         return len(set(self.sets))
 
@@ -168,7 +176,10 @@ class Layout:
 
 def improve(pk, full, deadline, rng=None, verbose=False):
     """Nén rồi thử nhồi thêm bộ, lặp đến khi không thêm được hoặc hết giờ."""
-    lay = Layout.from_full(pk, full)
+    return improve_layout(pk, Layout.from_full(pk, full), deadline, rng, verbose)
+
+
+def improve_layout(pk, lay, deadline, rng=None, verbose=False):
     lay.compact(deadline=deadline)
     next_sid = lay.n_sets()
     while time.time() < deadline:

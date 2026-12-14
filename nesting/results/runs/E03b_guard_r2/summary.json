@@ -1,0 +1,12 @@
+{
+ "run_id": "E03b_guard_r2",
+ "cases": 20,
+ "invalid": 0,
+ "timeouts": 0,
+ "total_n_strict": 338,
+ "total_WA_strict": 53339404.12818499,
+ "wall_max": 58.59400000000005,
+ "wall_mean": 48.490699999999926,
+ "wall_p95": 58.59400000000005,
+ "peak_rss_mb_max": 950.2734375
+}
