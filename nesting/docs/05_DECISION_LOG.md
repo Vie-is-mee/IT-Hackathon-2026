@@ -317,3 +317,9 @@ Input ở `runs_tmp/synth/` (ngoài repo): `mixed` (2 chữ nhật, chữ L, tr�
 - Đọc: dưới `inc`, raster mịn hơn không còn lợi (nén chính xác đã lấy lại phần đệm) mà chậm ~1,5×. `_rand_cfg` vẫn rút res 3 với
   xác suất 1/3 ⇒ ứng viên vòng 2: khi `inc` chỉ dùng res 4. Chỉ 3 ca ⇒ phải A/B trên `dev2` trước khi đổi.
 - Split vòng 2: `dev2` (60) và `holdout2` (152) từ 770 file chưa dùng (`benchmarks/make_splits2.py`), vì holdout150 dùng ở E13.
+
+### 2026-12-14 · E12 · `inc` vs `inc + rr` (ruin & recreate đuôi trong worker), dev60 @100 s — **trung tính–dương, chưa đủ chứng cứ**
+- n 969 → 971 (+2), thắng 3 / thua 1, p = 0,625; WA_strict 149.012.204,39 → 148.062.080,59; 60/60 hợp lệ; wall max 94,1 / 97,8 s.
+- Phản biện: prototype 1 tiến trình (E11) +3/0 nhưng trong solver 4 worker, các worker thường đã hội tụ cùng n sau greedy ⇒ R&R ít
+  dư địa. Gộp E11 + E12: 6 thắng / 1 thua (p ≈ 0,125) — hướng dương nhất quán, chưa có ý nghĩa.
+- Bước kế: E14 trên `dev2` (tập mới) `inc` vs `inc+rr` để có thêm 60 ca; holdout E13 (mặc định vs `inc+rr`) đang chạy.
