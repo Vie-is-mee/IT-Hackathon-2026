@@ -16,6 +16,7 @@ hiểu biết chung về các công trình này, **phải đọc toàn văn trư
 | R6 | Egeblad, Nielsen, Odgaard (2007), Fast neighborhood search for two- and three-dimensional nesting problems, EJOR 183(3):1249–1266 | 10.1016/j.ejor.2005.11.063 | M |
 | R7 | Elkeran (2013), A new approach for sheet nesting problem using guided cuckoo search and pairwise clustering, EJOR 231(3):757–769 | 10.1016/j.ejor.2013.06.020 | M |
 | R8 | Oliveira, Gomes, Ferreira (2000), TOPOS – A new constructive algorithm for nesting problems, OR Spektrum 22(2):263–284 | 10.1007/s002910050105 | M |
+| R9 | Schrimpf, Schneider, Stamm-Wilbrandt, Dueck (2000), Record Breaking Optimization Results Using the Ruin and Recreate Principle, J. Comput. Phys. 159(2):139–171 | 10.1006/jcph.1999.6413 | M (Crossref 14/12/2026; abstract chưa lấy được). Dùng nguyên lý: gỡ một phần lời giải rồi dựng lại, nhận nếu tốt hơn — E11 |
 
 Lưu ý sửa hồ sơ: `thuyet-minh.md` ghi TOPOS ở "OR Spectrum"; Crossref ghi "OR Spektrum" (tên cũ của tạp chí); DOI Egeblad là `…2005.11.063`.
 
