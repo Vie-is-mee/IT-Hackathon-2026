@@ -311,3 +311,9 @@ Input ở `runs_tmp/synth/` (ngoài repo): `mixed` (2 chữ nhật, chữ L, tr�
 - Test thêm `test_cli_inc_rr_many_small_pieces_bounded` (hợp lệ + đúng giờ; không tái hiện được lỗi O(n²) trong 20 s — đã ghi rõ).
 - E12 trên Kaggle đang chạy bằng bản trước sửa (cả hai nhánh cùng bản; bố cục giống hệt, chỉ khác tốc độ ở ca rất nhiều mảnh) ⇒ so
   sánh vẫn hợp lệ; holdout sẽ dùng bản đã sửa.
+
+### 2026-12-14 · A05 · res 3 dưới `inc` (đo sơ bộ, laptop, `run_inc` tất định 1 tiến trình) — ứng viên vòng 2
+- 000100: res 4 n 15 / 17,0 s; res 3 n 15 / 25,5 s. 000400: 29 / 19,9 s vs **28** / 32,8 s. 000700: 25 / 11,2 s vs **24** / 16,9 s.
+- Đọc: dưới `inc`, raster mịn hơn không còn lợi (nén chính xác đã lấy lại phần đệm) mà chậm ~1,5×. `_rand_cfg` vẫn rút res 3 với
+  xác suất 1/3 ⇒ ứng viên vòng 2: khi `inc` chỉ dùng res 4. Chỉ 3 ca ⇒ phải A/B trên `dev2` trước khi đổi.
+- Split vòng 2: `dev2` (60) và `holdout2` (152) từ 770 file chưa dùng (`benchmarks/make_splits2.py`), vì holdout150 dùng ở E13.
