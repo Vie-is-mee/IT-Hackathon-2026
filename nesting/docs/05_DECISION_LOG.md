@@ -286,3 +286,17 @@ Input ở `runs_tmp/synth/` (ngoài repo): `mixed` (2 chữ nhật, chữ L, tr�
 - 000400, 1 tiến trình: `inc` n 29 / 28,8 s; `inctight` n **28** / 41,4 s; ứng viên sát hợp lệ chính xác chỉ **36/506** (470 vi phạm).
 - Phản biện: vị trí tốt nhất trên lưới sát chính là chỗ "chạm" theo raster ⇒ sai số < 1 ô gần như luôn làm vi phạm khe; tốn gấp đôi
   FFT mà không thu được lỗ hẹp. Hướng lấy lại lỗ hẹp phải là hình học chính xác (NFP) chứ không phải raster lỏng hơn.
+
+### 2026-12-14 · E08 · `inc` trong solver đầy đủ, dev60 @100 s, Kaggle, ghép cặp cùng máy — **KEEP (bật mặc định sau holdout)**
+- A mặc định vs B `{"inc": true}`: n **947 → 969 (+22)**; thắng 22 / thua **0** / hòa 38; sign test p < 0,0001; WA_strict
+  157.822.004,19 → 149.012.204,39; 60/60 hợp lệ cả hai; wall max 98,1 / 98,0 s; không timeout.
+- dev60 chưa dùng khi phát triển E07 (E07 đo trên legacy20) ⇒ bằng chứng tổng quát hóa; xác nhận lần cuối trên holdout150.
+
+### 2026-12-14 · E09 · `inc` + `greedy_frac` 1.0 (bỏ improve, dồn thời gian multi-start), dev60 @100 s — **REJECT**
+- n 969 → 970 (+1), thắng 2 / thua 1, p = 1,0. Không đủ bằng chứng.
+- Kiểm tái lập: nhánh A của E09 (`inc`, máy Kaggle khác) **trùng hệt** nhánh B của E08 (969; WA 149.012.204,39) ⇒ solver tất định
+  giữa các máy cùng loại ở ngân sách này.
+
+### 2026-12-14 · E11 · Ruin & recreate đuôi (R9) sau greedy `inc` (prototype 1 tiến trình, legacy20 @100 s) — **dương, tích hợp E12**
+- `inc` 341 → `inc + R&R` **344** (+3: 000200, 000850, 000950; 0 thua; 20/20 hợp lệ); 25–103 lượt thử/ca.
+- Một tiến trình `inc`+R&R 100 s (344) vượt mặc định 4 worker 240 s (E05a 343).
