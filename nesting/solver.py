@@ -646,7 +646,8 @@ def _solve_sparrow(inp, hard, verbose):
         log = {}
         out = sparrow_engine.ladder(inp, hard - time.time() - 0.5, float(CFG_OVERRIDE.get("sp_start", 0.5)),
                                     int(CFG_OVERRIDE.get("sp_workers", os.cpu_count() or 4)),
-                                    float(CFG_OVERRIDE.get("sp_sep", 1.02)), int(CFG_OVERRIDE.get("sp_seed", 0)), log)
+                                    float(CFG_OVERRIDE.get("sp_sep", 1.02)), int(CFG_OVERRIDE.get("sp_seed", 0)), log,
+                                    str(CFG_OVERRIDE.get("sp_orient", "mrr4")))
         if verbose:
             print("sparrow=" + json.dumps(log), file=sys.stderr)
         return out

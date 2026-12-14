@@ -23,11 +23,12 @@ if __name__ == "__main__":
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--sep", type=float, default=1.02)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--orient", default="mrr4")
     ap.add_argument("--out", default="")
     a = ap.parse_args()
     inp = json.loads((DATA / a.case).read_text())
     log, t = {}, time.time()
-    out = sparrow_engine.ladder(inp, a.time, a.start, a.workers, a.sep, a.seed, log)
+    out = sparrow_engine.ladder(inp, a.time, a.start, a.workers, a.sep, a.seed, log, a.orient)
     rep = validator.check(inp, out) if out else {"n_strict": 0}
     print(json.dumps(dict(case=a.case, n=rep["n_strict"], wall=round(time.time() - t, 1), **log)), flush=True)
     if a.out and out:
