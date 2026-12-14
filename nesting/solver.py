@@ -341,9 +341,12 @@ class Packer:
                 step /= 2
         return (ox, oy, g) if best is None else best
 
-    def run_inc(self, n_target, order="area", deadline=None, rng=None, group=1):
+    def run_inc(self, n_target, order="area", deadline=None, rng=None, group=1, init=None):
         """Như run() nhưng mỗi mảnh vừa đặt được trượt chính xác trái/xuống/trái rồi đóng dấu lại lưới bằng hình thật.
-        Trả {s: [(ori, ox_mm, oy_mm), ...]} chỉ gồm bộ đủ mảnh (tọa độ mm, không phải ô lưới)."""
+        Trả {s: [(ori, ox_mm, oy_mm), ...]} chỉ gồm bộ đủ mảnh (tọa độ mm, không phải ô lưới).
+        init (E12): bản ghi (s, ori, ox, oy, stamp, geom) giữ cố định, đóng dấu trước; bộ mới đánh số tiếp theo.
+        self.last_recs: bản ghi các bộ đủ mảnh của lần chạy này (dùng cho ruin & recreate)."""
+        self.last_recs = []
         if any(t["circle"] for t in self.types):  # chưa hỗ trợ trượt hình tròn: dùng run() gốc
             full = self.run(n_target, order, deadline, rng, group)
             return {s: [(o, cx * self.res, cy * self.res) for (o, cx, cy) in v] for s, v in full.items()}
@@ -360,7 +363,7 @@ class Packer:
         stop = False
 
         def items_by_group():
-            for s0 in range(0, n_target, group):
+            for s0 in range(s_start, n_target, group):
                 its = [(s, ti) for s in range(s0, min(s0 + group, n_target))
                        for ti, t in enumerate(self.types) for _ in range(t["qty"])]
                 its.sort(key=lambda it: -keys[it[1]])
@@ -372,6 +375,15 @@ class Packer:
         placed = {}  # s -> list of (ori, ox, oy, stamp, idx)
         geoms, boxes, alive = [], [], []
         frontier = P
+        s_start = 0
+        for (s0_, o_, x_, y_, st_, g_) in (init or []):
+            grid[st_[0]:st_[1], st_[2]:st_[3]] += st_[4]
+            placed.setdefault(s0_, []).append((o_, x_, y_, st_, len(geoms)))
+            geoms.append(g_)
+            boxes.append(g_.bounds)
+            alive.append(True)
+            frontier = max(frontier, st_[3])
+            s_start = max(s_start, s0_ + 1)
         for (s, ti) in items_by_group():
             if s in dropped:
                 continue
@@ -410,6 +422,7 @@ class Packer:
             alive.append(True)
             frontier = max(frontier, c1)
         need = sum(t["qty"] for t in self.types)
+        self.last_recs = [(s, o, x, y, st, geoms[i]) for s, v in placed.items() if len(v) == need for (o, x, y, st, i) in v]
         return {s: [(o, x, y) for (o, x, y, _, _) in v] for s, v in placed.items() if len(v) == need}
 
     def to_output_mm(self, full_mm):
@@ -429,6 +442,34 @@ class Packer:
                 d.update(ori.place(cx * self.res, cy * self.res))
                 out.append(d)
         return {"placements": out}
+
+
+def ruin_recreate(pk, recs, deadline, rng, ub):
+    """E11/E12 — ruin & recreate (R9, Schrimpf et al. 2000) cho đuôi bố cục: gỡ k ∈ [1, 3] bộ có mép phải lớn nhất, xếp lại
+    bằng run_inc (thứ tự + beta ngẫu nhiên) từ phần giữ cố định; nhận nếu thêm bộ, hoặc cùng số bộ mà chiều dài dùng ngắn hơn."""
+    def key(rs):
+        return (len({r[0] for r in rs}), -max((r[2] + r[1].w for r in rs), default=0.0))
+
+    best, tries, acc = recs, 0, 0
+    while time.time() < deadline:
+        right = {}
+        for r in best:
+            right[r[0]] = max(right.get(r[0], 0.0), r[2] + r[1].w)
+        sets = sorted(right, key=right.get)
+        if not sets:
+            break
+        k = int(rng.integers(1, min(3, len(sets)) + 1))
+        ruined = set(sets[-k:])
+        ids = {s: i for i, s in enumerate(sorted(s for s in right if s not in ruined))}
+        keep = [(ids[r[0]],) + tuple(r[1:]) for r in best if r[0] not in ruined]
+        pk.beta = float(rng.uniform(0.4, 1.6))
+        pk.run_inc(ub, "random", deadline, rng, 1, init=keep)
+        tries += 1
+        if pk.hit_deadline:
+            break
+        if key(pk.last_recs) > key(best):
+            best, acc = pk.last_recs, acc + 1
+    return best, tries, acc
 
 
 def used_length(full, res):
@@ -493,16 +534,25 @@ def worker(args, report=None):
         run_times.append(time.time() - t_run)
         cand = (len(full), -used_length(full, None if inc else pk.res))
         if best is None or cand > best[:2]:
-            best = (cand[0], cand[1], pk, full, cfg)
+            best = (cand[0], cand[1], pk, full, cfg, list(pk.last_recs) if inc else None)
             if report is not None:  # checkpoint ngay khi có lời giải tốt hơn
                 report("ckpt", (best[0], best[1], _out(pk, full, cfg), cfg))
         if pk.hit_deadline:
             break
     if best is None:
         return None
-    n, negl, pk, full, cfg = best
+    n, negl, pk, full, cfg, recs = best
     if report is not None:
         report("ckpt", (n, negl, _out(pk, full, cfg), cfg))
+    if cfg.get("inc") and CFG_OVERRIDE.get("rr") and recs:
+        # E12: thay improve bằng ruin & recreate đuôi trong thời gian còn lại
+        ub = int(inp["L"] * inp["W"] // pk.set_area)
+        recs2, tries, acc = ruin_recreate(pk, recs, deadline, rng, ub)
+        full2 = {}
+        for (s_, o_, x_, y_, _, _) in recs2:
+            full2.setdefault(s_, []).append((o_, x_, y_))
+        cfg = dict(cfg, n_greedy=n, rr_tries=tries, rr_acc=acc, t_greedy_end=None)
+        return (len(full2), -used_length(full2, None), pk.to_output_mm(full2), cfg)
     cfg = dict(cfg, n_greedy=n, t_greedy_end=round(time.time() - t_start, 2))  # E03a: đo đóng góp của improve
     try:
         if cfg.get("inc"):
