@@ -189,22 +189,27 @@ class Packer:
             if max_cx < 0 or max_cy < 0:
                 continue
             ny, nx = self.gy - ori.mh + 1, WW - ori.mw + 1
-            conf = irfft2(G * self._spec(ori, "m"), s=self.F, workers=FFT_WORKERS)[:ny, :nx]
-            # conf[j, i]: va chạm khi gốc mặt nạ ở hàng j, cột x0+i  =>  cx = x0+i+pad-P
+            # E01b: chỉ xử lý vùng chỉ số hợp lệ (0 <= cx <= max_cx, 0 <= cy <= max_cy). Giá trị và thứ tự hàng-cột
+            # trong vùng giữ nguyên nên argmin/argmax cho cùng vị trí như khi xử lý cả cửa sổ (kiểm bằng parity.py).
+            off = ori.pad - P
+            i0, i1 = max(0, -off - x0), min(nx, max_cx - off - x0 + 1)
+            j0, j1 = max(0, -off), min(ny, max_cy - off + 1)
+            if i0 >= i1 or j0 >= j1:
+                continue
+            conf = irfft2(G * self._spec(ori, "m"), s=self.F, workers=FFT_WORKERS)[j0:j1, i0:i1]
+            # conf[j, i]: va chạm khi gốc mặt nạ ở hàng j0+j, cột x0+i0+i  =>  cx = x0+i0+i+pad-P
             ok = conf < 0.5
-            cols = np.arange(nx) + x0 + ori.pad - P
-            rows = np.arange(ny) + ori.pad - P
-            ok &= (cols[None, :] >= 0) & (cols[None, :] <= max_cx)
-            ok &= (rows[:, None] >= 0) & (rows[:, None] <= max_cy)
             if not ok.any():
                 continue
+            cols = np.arange(i0, i1) + x0 + off
+            rows = np.arange(j0, j1) + off
             if beta > 0:
-                touch = irfft2(S * self._spec(ori, "r"), s=self.F, workers=FFT_WORKERS)[:ny, :nx]
+                touch = irfft2(S * self._spec(ori, "r"), s=self.F, workers=FFT_WORKERS)[j0:j1, i0:i1]
                 # điểm = mép phải (mm) - beta * độ dài tiếp xúc (mm) + chút ưu tiên thấp
                 val = (cols[None, :] * res + ori.w) - beta * touch * res + 1e-3 * rows[:, None]
                 val = np.where(ok, val, np.inf)
                 k = int(np.argmin(val))
-                rj, ci = divmod(k, nx)
+                rj, ci = divmod(k, i1 - i0)
                 score = (float(val[rj, ci]), 0)
             else:
                 ci = int(np.argmax(ok.any(axis=0)))
@@ -363,6 +368,7 @@ def worker(args, report=None):
     n, negl, pk, full, cfg = best
     if report is not None:
         report("ckpt", (n, negl, pk.to_output(full), cfg))
+    cfg = dict(cfg, n_greedy=n, t_greedy_end=round(time.time() - t_start, 2))  # E03a: đo đóng góp của improve
     try:
         lay = improve(pk, full, deadline, rng)
         if lay.n_sets() >= n:
@@ -467,7 +473,8 @@ def solve(inp, time_limit=100.0, verbose=False, workers=None, t_start=None, rese
     log.append(f"select_end={time.time() - t0:.2f}s")
     if verbose:
         ns = sorted((r[0] for r in results if r is not None), reverse=True)
-        print(f"n={rep['n_strict']} all={ns} t={time.time() - t0:.1f}s {'; '.join(log)}", file=sys.stderr)
+        gi = [(r[3].get("n_greedy"), r[0], r[3].get("t_greedy_end")) for r in results if r is not None]
+        print(f"n={rep['n_strict']} all={ns} greedy->final={gi} t={time.time() - t0:.1f}s {'; '.join(log)}", file=sys.stderr)
     return out
 
 
