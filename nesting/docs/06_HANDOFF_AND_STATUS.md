@@ -23,16 +23,20 @@ python benchmarks/run_bench.py --run-id <ID> --inputs legacy20 --time 60 --worke
 python benchmarks/run_bench.py --run-id <ID> --solver-dir ../../wt_b0/nesting --inputs legacy20 --time 60 --workers 4   # B0
 ```
 
-## Việc đang chờ / hành động kế tiếp (cập nhật 14/12 ~20:30)
-Đã xong thêm: A04 (hao ở pha tìm kiếm, raster res 4 phình mảnh 9–14%), E03b/E04/E06/E07b/E10 (REJECT), E05 (res 2 chỉ +3 ⇒ bỏ),
-E07 (`run_inc` = nén chính xác từng mảnh khi đặt: legacy20 1 tiến trình 335 → 339).
-Đang chạy trên Kaggle CPU (notebook private, xem `benchmarks/kaggle/build_kernel.py`; tài khoản nguyenminhtric, khiemvn — KHÔNG dùng barakuga):
-1. **E08** dev60 @100 s, A mặc định vs B `{"inc": true}` (2 kernel `nest-e08-inc-dev60-h1/h2`). Quyết định bật `inc` mặc định dựa trên đây.
-2. **E09** dev60 @100 s, A `inc` vs B `inc + greedy_frac 1.0` (khiemvn `nest-e09-gfrac-dev60-h1/h2`).
-3. **E11** legacy20 @100 s, 1 tiến trình: `inc` vs `inc + ruin&recreate đuôi` (`nest-e11-ruin-recreate`).
-Lấy kết quả: `KAGGLE_CONFIG_DIR=J:/.kaggle/account_<x> kaggle kernels output <owner>/<slug> -p <dir>` rồi giải nén `results.tgz`;
-so sánh: `python benchmarks/compare_runs.py <runA> <runB>`.
-Sau cùng: xác nhận cấu hình chốt trên **holdout150** (chưa đụng) trước khi đổi mặc định — chống overfit dev60.
+## Việc đang chờ / hành động kế tiếp (cập nhật 14/12 ~22:05)
+Kết luận chính đến giờ (chi tiết `05_DECISION_LOG.md`):
+- **E08 KEEP `inc`**: dev60 @100 s, 947 → 969 (+22, thắng 22 / thua 0, p < 1e-4), 60/60 hợp lệ.
+- E11 (prototype) ruin & recreate đuôi: +3 legacy20; đã tích hợp (`rr`, cần `inc`) — E12 đang đo trên dev60.
+- E12-fix: `run_inc` O(n²) với rất nhiều mảnh (synth tiny n = 0, 113 s) ⇒ đã sửa, parity trùng; 128/128 test pass.
+- REJECT: E03b, E04 (OMP raster), E06 (NFP Python), E07b (CA), E09 (greedy_frac 1), E10 (raster sát); E05 res 2 không đáng.
+Đang chạy (Kaggle CPU, notebook private):
+1. **E12** dev60: `inc` vs `inc+rr` (nguyenminhtric `nest-e12-rr-dev60-h1/h2`).
+2. **E13 holdout150** (dùng 1 lần để chốt): A mặc định hiện hành vs B `{"inc": true, "rr": true}` (khiemvn `nest-e13-holdout-p1..p3`,
+   nguyenminhtric `p4, p5`; mỗi kernel 30 ca, ghép cặp AB/BA).
+Khi xong: gộp `records.jsonl` các phần (`results/runs/E13_*`), `python benchmarks/compare_runs.py` ⇒ nếu B thắng có ý nghĩa và
+không có ca không hợp lệ / timeout ⇒ **đổi mặc định** (`random_config`/`_rand_cfg` qua CFG_OVERRIDE mặc định `inc`, `rr`), chạy lại
+toàn bộ test, cập nhật README/AI_DISCLOSURE. Nếu E12 cho `rr` trung tính ⇒ cân nhắc chỉ bật `inc`.
+Ý tưởng kế (chưa làm): ruin theo vùng giữa tấm (không chỉ đuôi); tỉ lệ greedy/R&R; res 3 dưới `inc`.
 
 ## Giả định đang dùng
 1. Điểm strict (mọi lỗi ⇒ WA = L·W) cho đến khi BTC trả lời.
