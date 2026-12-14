@@ -299,18 +299,29 @@ def used_length(full, res):
     return max((cx * res + ori.w for v in full.values() for (ori, cx, cy) in v), default=0.0)
 
 
+CFG_OVERRIDE = {}  # thí nghiệm: ép khóa cấu hình cho mọi lượt (--override '{"res": 3.0}')
+
+
 def random_config(rng, k):
     """Lượt 0 là cấu hình tốt nhất đã đo; các lượt sau lấy ngẫu nhiên quanh nó."""
     if k == 0:
-        return dict(res=4.0, extra=0, back=800, order="area", group=1, beta=1.0)
-    return dict(res=float(rng.choice([4.0, 4.0, 3.0])), extra=0, back=800,
+        return dict(dict(res=4.0, extra=0, back=800, order="area", group=1, beta=1.0), **CFG_OVERRIDE)
+    return _rand_cfg(rng)
+
+
+def _rand_cfg(rng):
+    c = dict(res=float(rng.choice([4.0, 4.0, 3.0])), extra=0, back=800,
                 order="random", group=int(rng.choice([1, 1, 2])), beta=float(rng.uniform(0.4, 1.6)))
+    c.update(CFG_OVERRIDE)  # rng đã rút đủ số lần như B0 => chuỗi ngẫu nhiên không đổi
+    return c
 
 
 def worker(args, report=None):
     """Một luồng tìm kiếm đa khởi tạo. report(kind, result) gửi checkpoint (lời giải hoàn chỉnh) sớm."""
     global FFT_WORKERS
-    inp, wid, deadline, fftw = args
+    inp, wid, deadline, fftw = args[:4]
+    if len(args) > 4:
+        CFG_OVERRIDE.update(args[4])
     FFT_WORKERS = fftw
     from compact import improve
     rng = np.random.default_rng(1000 + wid)
@@ -351,8 +362,9 @@ def worker(args, report=None):
     return (n, negl, pk.to_output(full), cfg)
 
 
-def _proc_main(inp, wid, deadline, fftw, q):
+def _proc_main(wargs, q):
     """Thân tiến trình con: gửi checkpoint + kết quả cuối qua hàng đợi; lỗi không làm mất checkpoint đã gửi."""
+    wid = wargs[1]
     fault = os.environ.get("NEST_FAULT", "")  # chỉ dùng cho test: "crash:<wid>" hoặc "hang:<wid>"
 
     def report(kind, r):
@@ -363,7 +375,7 @@ def _proc_main(inp, wid, deadline, fftw, q):
     try:
         if fault == f"crash:{wid}":
             raise RuntimeError("fault injection")
-        res = worker((inp, wid, deadline, fftw), report=report)
+        res = worker(wargs, report=report)
         q.put(("final", wid, res))
     except BaseException as e:  # gồm MemoryError
         try:
@@ -412,7 +424,7 @@ def solve(inp, time_limit=100.0, verbose=False, workers=None, t_start=None, rese
             os.environ[v] = "1"  # tiến trình con kế thừa biến môi trường này
         ctx = mp.get_context("spawn")
         q = ctx.Queue()
-        procs = [ctx.Process(target=_proc_main, args=(inp, w, deadline, 1, q), daemon=True) for w in range(workers)]
+        procs = [ctx.Process(target=_proc_main, args=((inp, w, deadline, 1, dict(CFG_OVERRIDE)), q), daemon=True) for w in range(workers)]
         for p in procs:
             p.start()
         best_by = {}
@@ -494,7 +506,10 @@ if __name__ == "__main__":
     ap.add_argument("--time", type=float, default=100.0)
     ap.add_argument("-v", action="store_true")
     ap.add_argument("--workers", type=int, default=None)
+    ap.add_argument("--override", default="", help='JSON ép cấu hình, vd {"res": 3.0} (chỉ cho thí nghiệm)')
     a = ap.parse_args()
+    if a.override:
+        CFG_OVERRIDE.update(json.loads(a.override))
     from validator import load_json_strict
     with open(a.input, encoding="utf-8") as f:
         inp = load_json_strict(f.read())
