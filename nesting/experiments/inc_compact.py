@@ -133,6 +133,78 @@ class IncPacker(Packer):
         return lay
 
 
+def run_inc_tight(pc, pt, n_target, deadline, rng):
+    """E10: tìm ứng viên trên lưới SÁT (pt, đệm g/2+SAFETY, không bảo thủ) → kiểm khoảng cách chính xác; vi phạm thì tìm lại
+    trên lưới bảo thủ (pc). Sau đó trượt chính xác + đóng dấu cả hai lưới bằng hình thật. Trả (recs, stats)."""
+    import shapely as shp
+    res = pc.res
+    pc.deadline = pt.deadline = deadline
+    pc.hit_deadline = pt.hit_deadline = False
+    gc = np.zeros((pc.gy, pc.gx), np.float32)
+    gt = np.zeros((pt.gy, pt.gx), np.float32)
+    keys = {ti: pc.types[ti]["area"] for ti in range(len(pc.types))}
+    need = sum(t["qty"] for t in pc.types)
+    geoms, boxes, recs = [], [], []
+    fc, ft = pc.P, pt.P
+    st = {"tight_ok": 0, "tight_bad": 0, "tight_none": 0}
+
+    def exact_ok(ori, ox, oy):
+        g = Polygon(ori.local + np.array([ox, oy]))
+        if not boxes:
+            return True
+        B = np.asarray(boxes)
+        x0, y0, x1, y1 = g.bounds
+        m = (B[:, 0] <= x1 + 2) & (B[:, 2] >= x0 - 2) & (B[:, 1] <= y1 + 2) & (B[:, 3] >= y0 - 2)
+        if not m.any():
+            return True
+        return bool(np.all(shp.distance(g, np.asarray(geoms, dtype=object)[m]) >= MIN_D))
+
+    for s in range(n_target):
+        its = sorted([ti for ti, t in enumerate(pc.types) for _ in range(t["qty"])], key=lambda ti: -keys[ti])
+        placed_here = 0
+        for ti in its:
+            if time.time() > deadline:
+                pc.hit_deadline = True
+                break
+            ori = None
+            bt = pt.find(gt, pt.types[ti], ft, full=False)
+            if bt is None and not pt.hit_deadline:
+                bt = pt.find(gt, pt.types[ti], ft, full=True)
+            if bt is not None:
+                _, ot, cx, cy = bt
+                oc = pc.types[ti]["oris"][pt.types[ti]["oris"].index(ot)]
+                if exact_ok(oc, cx * res, cy * res):
+                    ori, ox, oy = oc, cx * res, cy * res
+                    st["tight_ok"] += 1
+                else:
+                    st["tight_bad"] += 1
+            else:
+                st["tight_none"] += 1
+            if ori is None:
+                bc = pc.find(gc, pc.types[ti], fc, full=False)
+                if bc is None and not pc.hit_deadline:
+                    bc = pc.find(gc, pc.types[ti], fc, full=True)
+                if pc.hit_deadline or pt.hit_deadline or bc is None:
+                    break
+                _, ori, cx, cy = bc
+                ox, oy = cx * res, cy * res
+            g = None
+            for axis in (0, 1, 0):
+                ox, oy, g = pc._slide_exact(ori, ox, oy, axis, geoms, boxes)
+            sc, stt = pc._cover_exact(g), pt._cover_exact(g)
+            gc[sc[0]:sc[1], sc[2]:sc[3]] += sc[4]
+            gt[stt[0]:stt[1], stt[2]:stt[3]] += stt[4]
+            geoms.append(g)
+            boxes.append(g.bounds)
+            recs.append((s, ori, ox, oy, (sc, stt)))
+            fc, ft = max(fc, sc[3]), max(ft, stt[3])
+            placed_here += 1
+        if placed_here < need:
+            break
+    keep = [r for r in recs if r[0] != s] if placed_here < need else recs
+    return keep, st
+
+
 def improve_from_layout(pk, lay, deadline, rng):
     """Giống compact.improve nhưng bắt đầu từ Layout có sẵn."""
     lay.compact(deadline=deadline)
@@ -164,7 +236,14 @@ def main():
     rng = np.random.default_rng(0)
     pk = IncPacker(inp, 4.0, 0, 800)
     pk.beta = 1.0
-    if mode == "improve":
+    stats = None
+    if mode == "inctight":
+        pt = solver.Packer(inp, 4.0, 0, 800, tight=True)
+        pt.beta = 1.0
+        recs, stats = run_inc_tight(pk, pt, U, end, rng)
+        lay = pk.recs_to_layout(recs)
+        n0, tg = lay.n_sets(), time.time() - t0
+    elif mode == "improve":
         full = pk.run(U, "area", end, rng, 1)
         n0, tg = len(full), time.time() - t0
         from compact import improve
@@ -179,7 +258,7 @@ def main():
     r = check(inp, out)
     print(json.dumps(dict(file=inp_path.replace("\\", "/").split("/")[-1], mode=mode, n_greedy=n0, t_greedy=round(tg, 1),
                           n=r["n_strict"], valid=r["valid"], errors=r["errors"][:2], U=U,
-                          wall=round(time.time() - t0, 1))), flush=True)
+                          wall=round(time.time() - t0, 1), stats=stats)), flush=True)
 
 
 if __name__ == "__main__":
