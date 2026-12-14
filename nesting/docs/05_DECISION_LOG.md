@@ -273,3 +273,10 @@ Input ở `runs_tmp/synth/` (ngoài repo): `mixed` (2 chữ nhật, chữ L, tr�
 - Phản biện: mảnh do raster đặt thường tiếp xúc **chéo/song song** với vật cản ⇒ khoảng cách Euclid giảm rất chậm theo hướng trượt,
   CA tiến từng bước nhỏ rồi vẫn phải chia đôi ⇒ tốn hơn. Đã hoàn nguyên code.
 - Ghi chú phụ: `run_inc` 1 tiến trình trên 000250 đạt n = 32 trong 35 s (mốc đa worker 60 s: 31).
+
+### 2026-12-14 · E10 · Raster SÁT (đệm g/2+SAFETY, bỏ h√2/2) để tìm ứng viên + kiểm chính xác, lỗi thì quay về lưới bảo thủ — **REJECT**
+- Ý: bớt phần lỗ hẹp bị raster bảo thủ chặn (đề cũng khuyên "kiểm tra lại bằng hình học vector"). Code thí nghiệm ở commit này
+  (`Packer(tight=True)`, `experiments/inc_compact.py` mode `inctight`), sau đó gỡ khỏi solver.
+- 000400, 1 tiến trình: `inc` n 29 / 28,8 s; `inctight` n **28** / 41,4 s; ứng viên sát hợp lệ chính xác chỉ **36/506** (470 vi phạm).
+- Phản biện: vị trí tốt nhất trên lưới sát chính là chỗ "chạm" theo raster ⇒ sai số < 1 ô gần như luôn làm vi phạm khe; tốn gấp đôi
+  FFT mà không thu được lỗ hẹp. Hướng lấy lại lỗ hẹp phải là hình học chính xác (NFP) chứ không phải raster lỏng hơn.

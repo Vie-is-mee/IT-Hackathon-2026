@@ -63,15 +63,14 @@ def poly_area(v):
 class Orientation:
     """Một loại mảnh ở một góc xoay cụ thể, đã chuẩn hóa để góc dưới-trái bbox = (0, 0)."""
 
-    def __init__(self, ptype, angle_deg, res, tight=False):
-        """tight=True (E10, KHÔNG bảo thủ): bỏ số hạng h√2/2 khỏi đệm — chỉ dùng để tìm ứng viên, phải kiểm chính xác sau."""
+    def __init__(self, ptype, angle_deg, res):
         self.ptype = ptype
         self.angle = angle_deg
         if ptype["circle"]:
             r = ptype["radius"]
             self.local = None
             self.w = self.h = 2.0 * r
-            buf = r + GAP / 2 + SAFETY + (0.0 if tight else res * math.sqrt(2) / 2) + 0.01
+            buf = r + GAP / 2 + SAFETY + res * math.sqrt(2) / 2 + 0.01
             shape = None  # mặt nạ tròn tính chính xác bên dưới (P0: buffer quad_segs=32 thiếu phủ khi r lớn)
         else:
             th = math.radians(angle_deg)
@@ -81,7 +80,7 @@ class Orientation:
             v = v - mn
             self.local = v
             self.w, self.h = v[:, 0].max(), v[:, 1].max()
-            buf = GAP / 2 + SAFETY + (0.0 if tight else res * math.sqrt(2) / 2)
+            buf = GAP / 2 + SAFETY + res * math.sqrt(2) / 2
             shape = Polygon(v).buffer(buf, quad_segs=safe_quad_segs(buf))
         # mặt nạ: ô (i, j) có tâm ((i+0.5)res, (j+0.5)res) tính từ gốc mặt nạ = -pad*res
         self.pad = int(math.ceil((GAP / 2 + SAFETY + res) / res)) + 2
@@ -132,10 +131,9 @@ def candidate_angles(verts, n_extra):
 
 
 class Packer:
-    def __init__(self, inp, res, n_extra_angles, back_mm, tight=False):
+    def __init__(self, inp, res, n_extra_angles, back_mm):
         self.L, self.W = inp["L"], inp["W"]
         self.res = res
-        self.tight = tight
         self.back = int(back_mm / res)
         self.types = []
         for p in inp["pieces"]:
@@ -145,7 +143,7 @@ class Packer:
             t = {"id": p["id"], "qty": p["quantity"], "circle": circle,
                  "radius": p.get("radius"), "verts": verts, "area": area}
             angs = [0.0] if circle else candidate_angles(verts, n_extra_angles)
-            t["oris"] = [Orientation(t, a, res, tight) for a in angs]
+            t["oris"] = [Orientation(t, a, res) for a in angs]
             self.types.append(t)
         self.set_area = sum(t["qty"] * t["area"] for t in self.types)
         self.maxpad = max(o.pad for t in self.types for o in t["oris"])
@@ -304,7 +302,7 @@ class Packer:
     def _cover_exact(self, g):
         """Mặt nạ lưới của hình chính xác g ở vị trí bất kỳ: ô có tâm cách g <= g/2 + SAFETY + h√2/2 (như Layout.raster)."""
         res, P = self.res, self.P
-        buf = GAP / 2 + SAFETY + (0.0 if self.tight else res * math.sqrt(2) / 2)
+        buf = GAP / 2 + SAFETY + res * math.sqrt(2) / 2
         shape = g.buffer(buf, quad_segs=safe_quad_segs(buf))
         bx0, by0, bx1, by1 = shape.bounds
         c0 = max(0, int(math.floor(bx0 / res)) + P - 1)
