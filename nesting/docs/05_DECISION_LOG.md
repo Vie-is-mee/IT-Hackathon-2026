@@ -323,3 +323,12 @@ Input ở `runs_tmp/synth/` (ngoài repo): `mixed` (2 chữ nhật, chữ L, tr�
 - Phản biện: prototype 1 tiến trình (E11) +3/0 nhưng trong solver 4 worker, các worker thường đã hội tụ cùng n sau greedy ⇒ R&R ít
   dư địa. Gộp E11 + E12: 6 thắng / 1 thua (p ≈ 0,125) — hướng dương nhất quán, chưa có ý nghĩa.
 - Bước kế: E14 trên `dev2` (tập mới) `inc` vs `inc+rr` để có thêm 60 ca; holdout E13 (mặc định vs `inc+rr`) đang chạy.
+
+### 2026-12-14 · E13 · HOLDOUT150 (dùng một lần): mặc định cũ vs `inc + rr`, Kaggle CPU @100 s, ghép cặp AB/BA — **KEEP ⇒ đổi mặc định**
+- n **2.511 → 2.585 (+74, +2,9%)**; thắng **70** / thua **0** / hòa 80; sign test p < 0,0001; WA_strict 387.795.430,14 →
+  359.333.241,55; 150/150 hợp lệ cả hai; wall max 98,0 / 98,0 s; RSS đỉnh 1.986 / 1.889 MB; không timeout.
+- Quyết định: `DEFAULT_CFG = {"inc": True, "rr": True}` trong `solver.py` (tái lập bản cũ: `--override '{"inc": false, "rr": false}'`).
+  128/128 test pass sau đổi; CLI 000300 mặc định n 16, hợp lệ, wall ngoài 98,6 s. Tag cục bộ `C1`.
+- Lưu ý đánh đổi: bản mới dùng gần hết ngân sách (wall TB 97,6 s vs 61,4 s). Theo đề, WA bằng nhau thì nhanh hơn thắng; WA chỉ phụ thuộc
+  n ⇒ khi nhiều đội cùng n, thời gian quyết định. Cân nhắc sau: dừng sớm khi R&R không cải thiện lâu (cần đo, không đoán).
+- Holdout150 từ giờ coi là "đã dùng"; quyết định vòng 2 dùng `dev2`, xác nhận cuối bằng `holdout2`.
