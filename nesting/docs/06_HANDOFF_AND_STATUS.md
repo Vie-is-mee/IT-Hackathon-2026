@@ -23,14 +23,16 @@ python benchmarks/run_bench.py --run-id <ID> --inputs legacy20 --time 60 --worke
 python benchmarks/run_bench.py --run-id <ID> --solver-dir ../../wt_b0/nesting --inputs legacy20 --time 60 --workers 4   # B0
 ```
 
-## Việc đang chờ / 3 hành động kế tiếp
-Đã xong: E00a–f, E01-profile, E01a/E02a (REJECT), P0-04, E01b (KEEP), E01c (REJECT), E03a (số liệu).
-1. **E03b** — không mở lượt greedy mới nếu thời gian còn lại < thời gian ước của một lượt; để `improve` có đủ thời gian.
-   Đo bằng chênh lệch trong cùng lần chạy + ≥ 3 lần lặp legacy20 (cần máy yên).
-2. **Fast path mảnh nhỏ / số lượng lớn** (P2): `tiny` chỉ đạt 93/71.619 bộ.
-3. Đọc toàn văn R3 (Umetani & Murakami) để quyết định line-search raster cho bước nén thay shapely.
-
-**Ổ J: gần đầy (~50 MB trống)** — mỗi run ~3–4 MB; cần user giải phóng trước khi chạy dev60 lần nữa.
+## Việc đang chờ / hành động kế tiếp (cập nhật 14/12 ~20:30)
+Đã xong thêm: A04 (hao ở pha tìm kiếm, raster res 4 phình mảnh 9–14%), E03b/E04/E06/E07b/E10 (REJECT), E05 (res 2 chỉ +3 ⇒ bỏ),
+E07 (`run_inc` = nén chính xác từng mảnh khi đặt: legacy20 1 tiến trình 335 → 339).
+Đang chạy trên Kaggle CPU (notebook private, xem `benchmarks/kaggle/build_kernel.py`; tài khoản nguyenminhtric, khiemvn — KHÔNG dùng barakuga):
+1. **E08** dev60 @100 s, A mặc định vs B `{"inc": true}` (2 kernel `nest-e08-inc-dev60-h1/h2`). Quyết định bật `inc` mặc định dựa trên đây.
+2. **E09** dev60 @100 s, A `inc` vs B `inc + greedy_frac 1.0` (khiemvn `nest-e09-gfrac-dev60-h1/h2`).
+3. **E11** legacy20 @100 s, 1 tiến trình: `inc` vs `inc + ruin&recreate đuôi` (`nest-e11-ruin-recreate`).
+Lấy kết quả: `KAGGLE_CONFIG_DIR=J:/.kaggle/account_<x> kaggle kernels output <owner>/<slug> -p <dir>` rồi giải nén `results.tgz`;
+so sánh: `python benchmarks/compare_runs.py <runA> <runB>`.
+Sau cùng: xác nhận cấu hình chốt trên **holdout150** (chưa đụng) trước khi đổi mặc định — chống overfit dev60.
 
 ## Giả định đang dùng
 1. Điểm strict (mọi lỗi ⇒ WA = L·W) cho đến khi BTC trả lời.
