@@ -300,3 +300,14 @@ Input ở `runs_tmp/synth/` (ngoài repo): `mixed` (2 chữ nhật, chữ L, tr�
 ### 2026-12-14 · E11 · Ruin & recreate đuôi (R9) sau greedy `inc` (prototype 1 tiến trình, legacy20 @100 s) — **dương, tích hợp E12**
 - `inc` 341 → `inc + R&R` **344** (+3: 000200, 000850, 000950; 0 thua; 20/20 hợp lệ); 25–103 lượt thử/ca.
 - Một tiến trình `inc`+R&R 100 s (344) vượt mặc định 4 worker 240 s (E05a 343).
+
+### 2026-12-14 · E12-fix · `run_inc` O(n²) khi rất nhiều mảnh — **sửa (bảo toàn kết quả)**
+- Kiểm độ bền trên input tổng hợp (`runs_tmp/synth`): bigc n 51, mixed (tròn ⇒ quay về `run()`) n 38 hợp lệ; **tiny** (mảnh rất
+  nhỏ, cận trên hàng chục nghìn bộ) @100 s: mặc định n 193 / wall ngoài 99 s, nhưng `inc+rr` **n = 0, wall ngoài 113 s** (sát 120 s).
+- Nguyên nhân: `_slide_exact` dựng lại `np.asarray(boxes)`/`np.asarray(geoms)` từ list mỗi lần trượt ⇒ O(n²) theo số mảnh; worker
+  không kịp trả trước hạn cứng, checkpoint không kịp gửi.
+- Sửa: mảng `G` (object) / `B` (n×4) giữ sẵn, nới đôi dung lượng; gỡ bộ bằng mặt nạ. Parity tất định (`run_inc`, không deadline)
+  với bản trước: chữ ký bố cục **trùng** ở 000150, 000500. Sau sửa: tiny `inc+rr` @100 s **n = 280** (mặc định 193), wall ngoài 99,2 s.
+- Test thêm `test_cli_inc_rr_many_small_pieces_bounded` (hợp lệ + đúng giờ; không tái hiện được lỗi O(n²) trong 20 s — đã ghi rõ).
+- E12 trên Kaggle đang chạy bằng bản trước sửa (cả hai nhánh cùng bản; bố cục giống hệt, chỉ khác tốc độ ở ca rất nhiều mảnh) ⇒ so
+  sánh vẫn hợp lệ; holdout sẽ dùng bản đã sửa.
