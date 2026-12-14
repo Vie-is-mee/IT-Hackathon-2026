@@ -163,3 +163,22 @@ Input ở `runs_tmp/synth/` (ngoài repo): `mixed` (2 chữ nhật, chữ L, tr�
 - **Bài học quy trình:** trên laptop này, so sánh ±1 bộ bằng 1 lần chạy là vô nghĩa. Từ giờ: (a) chạy benchmark khi đã đóng
   Chrome/ứng dụng nặng; (b) ≥ 3 lần lặp cho các ca có chênh lệch; (c) ưu tiên thay đổi **bảo toàn kết quả** (tăng tốc cho ra đúng
   cùng bố cục khi chạy tất định `exp.py`) vì đo được mà không cần thống kê.
+
+### 2026-12-14 · E01b · Cắt vùng chỉ số hợp lệ trong `_eval_window` — **KEEP**
+- Parity tất định (`benchmarks/parity.py`, deadline None, seed 7, 5 file × 3 cấu hình): chữ ký bố cục **trùng 15/15**;
+  tổng thời gian 199,5 s → 186,3 s (~7%). Thêm: bỏ hẳn `irfft` khi vùng hợp lệ rỗng.
+- E01c (cận dưới điểm để bỏ `irfft` tiếp xúc): parity trùng nhưng 191,9 s — không lợi (cắt tỉa hiếm khi kích hoạt) ⇒ **REJECT**, đã gỡ.
+- Microbenchmark một cửa sổ (F = 400×360): `irfft2` 1,25 ms, `rfft2` 1,9 ms, nhân phổ 0,08 ms, xử lý điểm 0,24 ms ⇒ nút thắt là
+  số lần gọi FFT (2 × số góc × số lần đặt). Tăng tốc lớn hơn cần giảm số lần FFT (vd. ít góc hơn ở lượt đầu, cửa sổ hẹp) — sẽ đổi kết quả,
+  phải đo thống kê.
+
+### 2026-12-14 · E03a · Đóng góp của `improve` (nén vector + nhồi bộ), legacy20, 60 s, 4 worker — số liệu
+- Run `E03a_improve_gain_legacy20_t60_w4`: 20/20 hợp lệ, tổng n 338 (giống hệt E00e), wall max 58,2 s.
+- Log mỗi worker `(n sau greedy, n cuối, giây kết thúc greedy)`:
+  - Pha greedy kết thúc ở **21–49 s** (danh nghĩa 40% ≈ 23 s): lượt greedy bắt đầu trước mốc vẫn chạy tiếp tới khi xong ⇒ `improve`
+    chỉ còn ~10–35 s.
+  - `improve` nâng **n tốt nhất của ca** thêm +1 ở 3/20 ca (000000 25→26, 000550 8→9, 000600 27→28); nâng worker yếu lên bằng
+    worker mạnh ở nhiều ca khác (000100, 000300, 000450, 000650); 0 ở 11 ca.
+  - 000250: 2 worker chỉ có checkpoint (một worker kẹt ở lượt greedy chậm, chỉ 19 bộ) — đúng cơ chế P0-04, không mất lời giải.
+- Kết luận: `improve` có ích (+1 ở 15% ca) nhưng thời gian dành cho nó bị greedy lấn. Giả thuyết E03b: chặn lượt greedy mới khi
+  thời gian còn lại < thời gian ước của một lượt (dựa trên lượt trước) để `improve` có đủ ~45% ngân sách. Cần ≥ 3 lần lặp để đánh giá.
