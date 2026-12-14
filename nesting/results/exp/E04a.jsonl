@@ -1,0 +1,40 @@
+{"file": "set_000000.json", "mode": "omp", "R": 40, "n_greedy": 25, "t_greedy": 13.0, "n": 25, "valid": true, "U": 35, "wall": 60.2, "log": [[25, false, 47.0, 95.0]], "trace": [[47.0, 5411, 5, 95]]}
+{"file": "set_000000.json", "mode": "improve", "R": 40, "n_greedy": 25, "t_greedy": 12.8, "n": 26, "valid": true, "U": 35, "wall": 28.0, "log": [], "trace": null}
+{"file": "set_000050.json", "mode": "omp", "R": 40, "n_greedy": 16, "t_greedy": 13.7, "n": 16, "valid": true, "U": 23, "wall": 60.2, "log": [[16, false, 46.3, 1079.0]], "trace": [[6.8, 534, 93, 1378], [46.3, 5270, 98, 1079]]}
+{"file": "set_000050.json", "mode": "improve", "R": 40, "n_greedy": 16, "t_greedy": 13.9, "n": 16, "valid": true, "U": 23, "wall": 25.9, "log": [], "trace": null}
+{"file": "set_000100.json", "mode": "omp", "R": 40, "n_greedy": 14, "t_greedy": 16.4, "n": 14, "valid": true, "U": 21, "wall": 60.2, "log": [[14, false, 43.7, 130.0]], "trace": [[4.0, 101, 37, 176], [43.7, 4436, 46, 130]]}
+{"file": "set_000100.json", "mode": "improve", "R": 40, "n_greedy": 14, "t_greedy": 16.1, "n": 14, "valid": true, "U": 21, "wall": 35.0, "log": [], "trace": null}
+{"file": "set_000150.json", "mode": "omp", "R": 40, "n_greedy": 7, "t_greedy": 11.0, "n": 7, "valid": true, "U": 10, "wall": 60.1, "log": [[7, false, 49.1, 124.0]], "trace": [[5.5, 142, 27, 162], [49.0, 4446, 25, 124]]}
+{"file": "set_000150.json", "mode": "improve", "R": 40, "n_greedy": 7, "t_greedy": 11.5, "n": 7, "valid": true, "U": 10, "wall": 19.7, "log": [], "trace": null}
+{"file": "set_000200.json", "mode": "omp", "R": 40, "n_greedy": 17, "t_greedy": 13.5, "n": 17, "valid": true, "U": 24, "wall": 60.2, "log": [[17, false, 46.5, 303.0]], "trace": [[3.4, 131, 31, 475], [46.4, 4964, 37, 303]]}
+{"file": "set_000200.json", "mode": "improve", "R": 40, "n_greedy": 17, "t_greedy": 13.2, "n": 17, "valid": true, "U": 24, "wall": 26.7, "log": [], "trace": null}
+{"file": "set_000250.json", "mode": "omp", "R": 40, "n_greedy": 31, "t_greedy": 31.8, "n": 31, "valid": true, "U": 42, "wall": 60.4, "log": [[31, false, 28.2, 1156.0]], "trace": [[5.4, 213, 87, 1330], [28.2, 2266, 93, 1156]]}
+{"file": "set_000250.json", "mode": "improve", "R": 40, "n_greedy": 31, "t_greedy": 32.5, "n": 31, "valid": true, "U": 42, "wall": 60.3, "log": [], "trace": null}
+{"file": "set_000300.json", "mode": "omp", "R": 40, "n_greedy": 16, "t_greedy": 20.9, "n": 16, "valid": true, "U": 21, "wall": 60.2, "log": [[16, false, 39.1, 4682.0]], "trace": [[39.1, 3491, 128, 4682]]}
+{"file": "set_000300.json", "mode": "improve", "R": 40, "n_greedy": 16, "t_greedy": 19.7, "n": 16, "valid": true, "U": 21, "wall": 35.4, "log": [], "trace": null}
+{"file": "set_000350.json", "mode": "omp", "R": 40, "n_greedy": 8, "t_greedy": 11.1, "n": 8, "valid": true, "U": 12, "wall": 60.2, "log": [[8, false, 48.9, 928.0]], "trace": [[7.5, 463, 66, 1197], [48.9, 5133, 85, 928]]}
+{"file": "set_000350.json", "mode": "improve", "R": 40, "n_greedy": 8, "t_greedy": 11.8, "n": 8, "valid": true, "U": 12, "wall": 25.5, "log": [], "trace": null}
+{"file": "set_000400.json", "mode": "omp", "R": 40, "n_greedy": 27, "t_greedy": 21.9, "n": 27, "valid": true, "U": 36, "wall": 60.2, "log": [[27, false, 38.1, 151.0]], "trace": [[3.4, 108, 30, 153], [38.1, 3546, 35, 151]]}
+{"file": "set_000400.json", "mode": "improve", "R": 40, "n_greedy": 27, "t_greedy": 22.0, "n": 27, "valid": true, "U": 36, "wall": 38.2, "log": [], "trace": null}
+{"file": "set_000450.json", "mode": "omp", "R": 40, "n_greedy": 23, "t_greedy": 15.2, "n": 23, "valid": true, "U": 36, "wall": 60.3, "log": [[23, false, 44.9, 24.0]], "trace": [[1.9, 15, 12, 41], [44.8, 5205, 11, 24]]}
+{"file": "set_000450.json", "mode": "improve", "R": 40, "n_greedy": 23, "t_greedy": 15.6, "n": 24, "valid": true, "U": 36, "wall": 50.5, "log": [], "trace": null}
+{"file": "set_000500.json", "mode": "omp", "R": 40, "n_greedy": 9, "t_greedy": 12.2, "n": 9, "valid": true, "U": 12, "wall": 60.1, "log": [[9, false, 47.8, 2368.0]], "trace": [[10.8, 728, 93, 2733], [47.8, 4551, 103, 2368]]}
+{"file": "set_000500.json", "mode": "improve", "R": 40, "n_greedy": 9, "t_greedy": 12.3, "n": 9, "valid": true, "U": 12, "wall": 21.3, "log": [], "trace": null}
+{"file": "set_000550.json", "mode": "omp", "R": 40, "n_greedy": 8, "t_greedy": 9.1, "n": 8, "valid": true, "U": 12, "wall": 60.1, "log": [[8, false, 50.9, 749.0]], "trace": [[50.9, 5705, 30, 749]]}
+{"file": "set_000550.json", "mode": "improve", "R": 40, "n_greedy": 8, "t_greedy": 9.5, "n": 8, "valid": true, "U": 12, "wall": 17.3, "log": [], "trace": null}
+{"file": "set_000600.json", "mode": "omp", "R": 40, "n_greedy": 27, "t_greedy": 23.1, "n": 27, "valid": true, "U": 37, "wall": 60.3, "log": [[27, false, 37.0, 5.0]], "trace": [[2.4, 16, 2, 5], [2.5, 20, 3, 8], [36.9, 3524, 2, 5]]}
+{"file": "set_000600.json", "mode": "improve", "R": 40, "n_greedy": 27, "t_greedy": 23.2, "n": 28, "valid": true, "U": 37, "wall": 47.4, "log": [], "trace": null}
+{"file": "set_000650.json", "mode": "omp", "R": 40, "n_greedy": 13, "t_greedy": 17.3, "n": 13, "valid": true, "U": 18, "wall": 60.2, "log": [[13, false, 42.7, 199.0]], "trace": [[3.9, 63, 19, 242], [42.7, 4238, 21, 199]]}
+{"file": "set_000650.json", "mode": "improve", "R": 40, "n_greedy": 13, "t_greedy": 17.0, "n": 14, "valid": true, "U": 18, "wall": 36.6, "log": [], "trace": null}
+{"file": "set_000700.json", "mode": "omp", "R": 40, "n_greedy": 24, "t_greedy": 11.3, "n": 24, "valid": true, "U": 34, "wall": 60.1, "log": [[24, false, 48.7, 203.0]], "trace": [[2.2, 135, 15, 198], [48.7, 7208, 17, 203]]}
+{"file": "set_000700.json", "mode": "improve", "R": 40, "n_greedy": 24, "t_greedy": 11.2, "n": 24, "valid": true, "U": 34, "wall": 24.2, "log": [], "trace": null}
+{"file": "set_000750.json", "mode": "omp", "R": 40, "n_greedy": 7, "t_greedy": 8.8, "n": 7, "valid": true, "U": 11, "wall": 60.1, "log": [[7, false, 51.2, 267.0]], "trace": [[4.7, 209, 38, 419], [51.2, 5931, 38, 267]]}
+{"file": "set_000750.json", "mode": "improve", "R": 40, "n_greedy": 7, "t_greedy": 9.0, "n": 7, "valid": true, "U": 11, "wall": 17.5, "log": [], "trace": null}
+{"file": "set_000800.json", "mode": "omp", "R": 40, "n_greedy": 12, "t_greedy": 9.4, "n": 12, "valid": true, "U": 17, "wall": 60.2, "log": [[12, false, 50.7, 2902.0]], "trace": [[7.7, 662, 101, 3525], [50.6, 5935, 102, 2902]]}
+{"file": "set_000800.json", "mode": "improve", "R": 40, "n_greedy": 12, "t_greedy": 9.2, "n": 12, "valid": true, "U": 17, "wall": 19.7, "log": [], "trace": null}
+{"file": "set_000850.json", "mode": "omp", "R": 40, "n_greedy": 12, "t_greedy": 17.4, "n": 12, "valid": true, "U": 16, "wall": 60.2, "log": [[12, false, 42.7, 1392.0]], "trace": [[10.1, 660, 91, 1709], [42.7, 4066, 99, 1392]]}
+{"file": "set_000850.json", "mode": "improve", "R": 40, "n_greedy": 12, "t_greedy": 17.8, "n": 12, "valid": true, "U": 16, "wall": 31.7, "log": [], "trace": null}
+{"file": "set_000900.json", "mode": "omp", "R": 40, "n_greedy": 15, "t_greedy": 20.8, "n": 15, "valid": true, "U": 20, "wall": 60.1, "log": [[15, false, 39.3, 2199.0]], "trace": [[7.4, 373, 81, 2825], [39.2, 4575, 94, 2199]]}
+{"file": "set_000900.json", "mode": "improve", "R": 40, "n_greedy": 15, "t_greedy": 20.9, "n": 15, "valid": true, "U": 20, "wall": 36.9, "log": [], "trace": null}
+{"file": "set_000950.json", "mode": "omp", "R": 40, "n_greedy": 20, "t_greedy": 16.4, "n": 20, "valid": true, "U": 28, "wall": 60.1, "log": [[20, false, 43.6, 955.0]], "trace": [[5.1, 288, 65, 1374], [6.8, 484, 76, 1144], [43.6, 5703, 80, 955]]}
+{"file": "set_000950.json", "mode": "improve", "R": 40, "n_greedy": 20, "t_greedy": 12.7, "n": 20, "valid": true, "U": 28, "wall": 27.8, "log": [], "trace": null}

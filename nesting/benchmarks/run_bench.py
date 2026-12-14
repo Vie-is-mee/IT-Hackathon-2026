@@ -86,6 +86,7 @@ def run_one(solver_dir, inp, out, log, time_budget, workers, extra):
 
 
 def main():
+    global HARD_TIMEOUT
     ap = argparse.ArgumentParser()
     ap.add_argument("--run-id", required=True)
     ap.add_argument("--solver-dir", default=str(NEST))
@@ -94,8 +95,11 @@ def main():
     ap.add_argument("--workers", type=int, default=None)
     ap.add_argument("--note", default="")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--hard-timeout", type=float, default=HARD_TIMEOUT,
+                    help="chỉ cho thí nghiệm chẩn đoán ngân sách dài; mặc định 120 s theo đề")
     ap.add_argument("extra", nargs="*", help="tham số thêm cho solver (sau --)")
     a = ap.parse_args()
+    HARD_TIMEOUT = a.hard_timeout
 
     run_dir = NEST / "results" / "runs" / a.run_id
     (run_dir / "outputs").mkdir(parents=True, exist_ok=True)

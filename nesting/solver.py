@@ -298,6 +298,129 @@ class Packer:
         full = {s: v for s, v in placed.items() if len(v) == need}
         return full
 
+    # --- E07: nén chính xác từng mảnh ngay khi đặt (R3 Alg.5 Construct+Compact; xem docs/05 E07) ---
+    def _cover_exact(self, g):
+        """Mặt nạ lưới của hình chính xác g ở vị trí bất kỳ: ô có tâm cách g <= g/2 + SAFETY + h√2/2 (như Layout.raster)."""
+        res, P = self.res, self.P
+        buf = GAP / 2 + SAFETY + res * math.sqrt(2) / 2
+        shape = g.buffer(buf, quad_segs=safe_quad_segs(buf))
+        bx0, by0, bx1, by1 = shape.bounds
+        c0 = max(0, int(math.floor(bx0 / res)) + P - 1)
+        c1 = min(self.gx, int(math.ceil(bx1 / res)) + P + 1)
+        r0 = max(0, int(math.floor(by0 / res)) + P - 1)
+        r1 = min(self.gy, int(math.ceil(by1 / res)) + P + 1)
+        xs = (np.arange(c0, c1) - P + 0.5) * res
+        ys = (np.arange(r0, r1) - P + 0.5) * res
+        X, Y = np.meshgrid(xs, ys)
+        return r0, r1, c0, c1, contains_xy(shape, X, Y).astype(np.float32)
+
+    @staticmethod
+    def _slide_exact(ori, ox, oy, axis, geoms, boxes):
+        """Trượt mảnh sang trái (axis 0) / xuống (axis 1) tới khi khoảng cách chính xác tới mảnh khác còn GAP + SAFETY."""
+        import shapely
+        g = Polygon(ori.local + np.array([ox, oy]))
+        x0, y0, x1, y1 = g.bounds
+        M = 600.0
+        lo = (x0 - M - 2, y0 - 2, x1 + 2, y1 + 2) if axis == 0 else (x0 - 2, y0 - M - 2, x1 + 2, y1 + 2)
+        cand = []
+        if boxes:
+            B = np.asarray(boxes)
+            m = (B[:, 0] <= lo[2]) & (B[:, 2] >= lo[0]) & (B[:, 1] <= lo[3]) & (B[:, 3] >= lo[1])
+            cand = np.asarray(geoms, dtype=object)[m]
+        total, step = 0.0, 1.0
+        limit = min(M, ox if axis == 0 else oy)
+        best = None
+        while step > 0.01 and total < limit:
+            d = min(total + step, limit)
+            nx, ny = (ox - d, oy) if axis == 0 else (ox, oy - d)
+            gg = Polygon(ori.local + np.array([nx, ny]))
+            if len(cand) == 0 or bool(np.all(shapely.distance(gg, cand) >= GAP + SAFETY)):
+                total, best = d, (nx, ny, gg)
+                step = min(step * 2, 8.0)
+            else:
+                step /= 2
+        return (ox, oy, g) if best is None else best
+
+    def run_inc(self, n_target, order="area", deadline=None, rng=None, group=1):
+        """Như run() nhưng mỗi mảnh vừa đặt được trượt chính xác trái/xuống/trái rồi đóng dấu lại lưới bằng hình thật.
+        Trả {s: [(ori, ox_mm, oy_mm), ...]} chỉ gồm bộ đủ mảnh (tọa độ mm, không phải ô lưới)."""
+        if any(t["circle"] for t in self.types):  # chưa hỗ trợ trượt hình tròn: dùng run() gốc
+            full = self.run(n_target, order, deadline, rng, group)
+            return {s: [(o, cx * self.res, cy * self.res) for (o, cx, cy) in v] for s, v in full.items()}
+        P = self.P
+        self.hit_deadline = False
+        self.deadline = deadline
+        grid = np.zeros((self.gy, self.gx), np.float32)
+        if order == "random":
+            keys = {ti: self.types[ti]["area"] * rng.uniform(0.6, 1.4) for ti in range(len(self.types))}
+        elif order == "bylen":
+            keys = {ti: max(self.types[ti]["oris"][0].w, self.types[ti]["oris"][0].h) for ti in range(len(self.types))}
+        else:
+            keys = {ti: self.types[ti]["area"] for ti in range(len(self.types))}
+        stop = False
+
+        def items_by_group():
+            for s0 in range(0, n_target, group):
+                its = [(s, ti) for s in range(s0, min(s0 + group, n_target))
+                       for ti, t in enumerate(self.types) for _ in range(t["qty"])]
+                its.sort(key=lambda it: -keys[it[1]])
+                yield from its
+                if stop:
+                    return
+
+        dropped = set()
+        placed = {}  # s -> list of (ori, ox, oy, stamp, idx)
+        geoms, boxes, alive = [], [], []
+        frontier = P
+        for (s, ti) in items_by_group():
+            if s in dropped:
+                continue
+            if deadline and time.time() > deadline:
+                self.hit_deadline = True
+                break
+            t = self.types[ti]
+            best = self.find(grid, t, frontier, full=False)
+            if best is None and not self.hit_deadline:
+                best = self.find(grid, t, frontier, full=True)
+            if self.hit_deadline:
+                break
+            if best is None:
+                dropped.add(s)
+                for (_, _, _, (r0, r1, c0, c1, cov), idx) in placed.pop(s, []):
+                    grid[r0:r1, c0:c1] -= cov
+                    alive[idx] = False
+                geoms = [g for g, a in zip(geoms, alive) if a]
+                boxes = [b for b, a in zip(boxes, alive) if a]
+                # chỉ số trong placed phải khớp lại sau khi lọc
+                remap = np.cumsum(alive) - 1
+                alive = [True] * len(geoms)
+                placed = {k: [(o, x, y, st, int(remap[i])) for (o, x, y, st, i) in v] for k, v in placed.items()}
+                stop = True
+                continue
+            _, ori, cx, cy = best
+            ox, oy, g = cx * self.res, cy * self.res, None
+            for axis in (0, 1, 0):
+                ox, oy, g = self._slide_exact(ori, ox, oy, axis, geoms, boxes)
+            stamp = self._cover_exact(g)
+            r0, r1, c0, c1, cov = stamp
+            grid[r0:r1, c0:c1] += cov
+            placed.setdefault(s, []).append((ori, ox, oy, stamp, len(geoms)))
+            geoms.append(g)
+            boxes.append(g.bounds)
+            alive.append(True)
+            frontier = max(frontier, c1)
+        need = sum(t["qty"] for t in self.types)
+        return {s: [(o, x, y) for (o, x, y, _, _) in v] for s, v in placed.items() if len(v) == need}
+
+    def to_output_mm(self, full_mm):
+        out = []
+        for k, s in enumerate(sorted(full_mm)):
+            for (ori, ox, oy) in full_mm[s]:
+                d = {"set_id": k + 1, "piece_id": ori.ptype["id"]}
+                d.update(ori.place(ox, oy))
+                out.append(d)
+        return {"placements": out}
+
     def to_output(self, full):
         out = []
         for k, s in enumerate(sorted(full)):
@@ -309,7 +432,9 @@ class Packer:
 
 
 def used_length(full, res):
-    return max((cx * res + ori.w for v in full.values() for (ori, cx, cy) in v), default=0.0)
+    """res=None: tọa độ đã là mm (run_inc)."""
+    r = 1.0 if res is None else res
+    return max((cx * r + ori.w for v in full.values() for (ori, cx, cy) in v), default=0.0)
 
 
 CFG_OVERRIDE = {}  # thí nghiệm: ép khóa cấu hình cho mọi lượt (--override '{"res": 3.0}')
@@ -336,7 +461,7 @@ def worker(args, report=None):
     if len(args) > 4:
         CFG_OVERRIDE.update(args[4])
     FFT_WORKERS = fftw
-    from compact import improve
+    from compact import Layout, improve, improve_layout
     rng = np.random.default_rng(1000 + wid)
     t_start = time.time()
     greedy_end = t_start + 0.4 * (deadline - t_start)
@@ -360,28 +485,39 @@ def worker(args, report=None):
         pk.beta = cfg["beta"]
         ub = int(inp["L"] * inp["W"] // pk.set_area)
         # P0: không còn "deadline + 15 s"; hết giờ thì run trả các bộ đã hoàn chỉnh
-        full = pk.run(ub, cfg["order"], deadline, rng, cfg["group"])
+        inc = bool(cfg.get("inc"))
+        if inc:  # E07: tọa độ mm
+            full = pk.run_inc(ub, cfg["order"], deadline, rng, cfg["group"])
+        else:
+            full = pk.run(ub, cfg["order"], deadline, rng, cfg["group"])
         run_times.append(time.time() - t_run)
-        cand = (len(full), -used_length(full, pk.res))
+        cand = (len(full), -used_length(full, None if inc else pk.res))
         if best is None or cand > best[:2]:
             best = (cand[0], cand[1], pk, full, cfg)
             if report is not None:  # checkpoint ngay khi có lời giải tốt hơn
-                report("ckpt", (best[0], best[1], pk.to_output(full), cfg))
+                report("ckpt", (best[0], best[1], _out(pk, full, cfg), cfg))
         if pk.hit_deadline:
             break
     if best is None:
         return None
     n, negl, pk, full, cfg = best
     if report is not None:
-        report("ckpt", (n, negl, pk.to_output(full), cfg))
+        report("ckpt", (n, negl, _out(pk, full, cfg), cfg))
     cfg = dict(cfg, n_greedy=n, t_greedy_end=round(time.time() - t_start, 2))  # E03a: đo đóng góp của improve
     try:
-        lay = improve(pk, full, deadline, rng)
+        if cfg.get("inc"):
+            lay = improve_layout(pk, Layout.from_mm(pk, full), deadline, rng)
+        else:
+            lay = improve(pk, full, deadline, rng)
         if lay.n_sets() >= n:
             return (lay.n_sets(), -lay.used_length(), lay.to_output(), cfg)
     except Exception as e:  # nén lỗi thì vẫn giữ lời giải lưới
         print("improve lỗi:", e, file=sys.stderr)
-    return (n, negl, pk.to_output(full), cfg)
+    return (n, negl, _out(pk, full, cfg), cfg)
+
+
+def _out(pk, full, cfg):
+    return pk.to_output_mm(full) if cfg.get("inc") else pk.to_output(full)
 
 
 def _proc_main(wargs, q):

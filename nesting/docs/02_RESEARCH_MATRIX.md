@@ -1,7 +1,7 @@
 # 02 — Research matrix
 
 Mức bằng chứng: **M** = metadata đã kiểm qua Crossref (14/12/2026: tiêu đề, tạp chí, năm, tập/số/trang khớp);
-**A** = đã đọc abstract; **F** = đã đọc toàn văn. Hiện tất cả mới ở mức **M** — mọi nhận định về nội dung phương pháp dưới đây là
+**A** = đã đọc abstract; **F** = đã đọc toàn văn. Hiện tất cả ở mức **M**, riêng R3 đã lên **F** (14/12/2026) — mọi nhận định về nội dung phương pháp dưới đây là
 hiểu biết chung về các công trình này, **phải đọc toàn văn trước khi trích trong hồ sơ/slide**. Không dùng số liệu kết quả của paper.
 
 ## 1. Nguồn đã kiểm metadata
@@ -10,7 +10,7 @@ hiểu biết chung về các công trình này, **phải đọc toàn văn trư
 |---|---|---|---|
 | R1 | Bennell & Oliveira (2008), The geometry of nesting problems: A tutorial, EJOR 184(2):397–415 | 10.1016/j.ejor.2006.11.038 | M |
 | R2 | Burke, Hellier, Kendall, Whitwell (2006), A New Bottom-Left-Fill Heuristic Algorithm for the 2D Irregular Packing Problem, Operations Research 54(3):587–601 | 10.1287/opre.1060.0293 | M |
-| R3 | Umetani & Murakami (2022), Coordinate descent heuristics for the irregular strip packing problem of rasterized shapes, EJOR 303(3):1009–1026 (preprint arXiv 2104.04525) | 10.1016/j.ejor.2022.03.034 | M, A (abstract arXiv: double scanline representation gộp pixel liên tiếp thành dải; coordinate descent = line search ngang/dọc xen kẽ; corner detection để thu hẹp không gian tìm) |
+| R3 | Umetani & Murakami (2022), Coordinate descent heuristics for the irregular strip packing problem of rasterized shapes, EJOR 303(3):1009–1026 (preprint arXiv 2104.04525) | 10.1016/j.ejor.2022.03.034 | M, A, **F** (đọc toàn văn bản arXiv 14/12/2026). Nội dung đã kiểm: (1) GCDH (Alg.1) giảm L theo r_dec=0.02 khi khả thi, tăng r_inc=0.005 khi không, mỗi bước giải OMP; (2) OMP = GLS (Alg.4, k_max=200) bọc CDH (Alg.3): hàm phạt chồng lấn có trọng số α_ij, khởi 1.0, cập nhật α_ij += f_ij/max f; f_ij = min(độ xuyên ngang, độ xuyên dọc) đọc từ NFP dạng double scanline; (3) NeighborSearch (Alg.2): đổi hướng o'_k rồi line search luân phiên ngang/dọc tới khi không giảm; nếu có vị trí không chồng thì lấy vị trí trái nhất; chỉ xét các t ở mép dải + góc NFP (FAST corner) để giảm chi phí; fast local search bật/tắt lân cận theo mảnh; (4) Construct (Alg.5): NFDH theo bbox rồi Compact = line search trái/xuống không chồng. Khác bài toán ta: R3 là strip packing (min L, tất cả mảnh), ta là L cố định + tối đa số bộ hoàn chỉnh → chỉ kế thừa được dạng 'chèn thêm 1 bộ có chồng lấn rồi GLS khử chồng' và Compact trái/xuống; chưa thực nghiệm |
 | R4 | Imamichi, Yagiura, Nagamochi (2009), An iterated local search algorithm based on nonlinear programming for the irregular strip packing problem, Discrete Optimization 6(4):345–361 | 10.1016/j.disopt.2009.04.002 | M |
 | R5 | Umetani et al. (2009), Solving the irregular strip packing problem via guided local search for overlap minimization, ITOR 16(6):661–683 | 10.1111/j.1475-3995.2009.00707.x | M |
 | R6 | Egeblad, Nielsen, Odgaard (2007), Fast neighborhood search for two- and three-dimensional nesting problems, EJOR 183(3):1249–1266 | 10.1016/j.ejor.2005.11.063 | M |

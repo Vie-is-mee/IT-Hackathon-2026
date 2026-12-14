@@ -1,0 +1,12 @@
+{
+ "run_id": "E03b_base_r3",
+ "cases": 20,
+ "invalid": 0,
+ "timeouts": 0,
+ "total_n_strict": 338,
+ "total_WA_strict": 53456847.86318549,
+ "wall_max": 58.78099999999995,
+ "wall_mean": 56.18574999999996,
+ "wall_p95": 58.78099999999995,
+ "peak_rss_mb_max": 1043.2734375
+}
