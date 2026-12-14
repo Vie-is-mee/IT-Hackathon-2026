@@ -265,3 +265,11 @@ Input ở `runs_tmp/synth/` (ngoài repo): `mixed` (2 chữ nhật, chữ L, tr�
   (mốc 60 s: 28) ⇒ **nhạy với ngân sách**; phải đo ở đúng ngân sách triển khai.
 - E08 (đang chạy, Kaggle): dev60 (chưa dùng khi phát triển E07 ⇒ kiểm tổng quát hóa), `--time 100`, A mặc định vs B `inc`,
   ghép cặp cùng máy theo từng ca, đảo thứ tự AB/BA (`benchmarks/ab_interleave.py`), 2 kernel × 30 ca.
+
+### 2026-12-14 · E07b · Trượt bằng conservative advancement (dời đúng khoảng cách Euclid − (g+SAFETY)) — **REJECT**
+- Ý tưởng chuẩn trong phát hiện va chạm (bước an toàn theo bất đẳng thức tam giác) để bớt số lần gọi `shapely.distance` trong
+  `_slide_exact` (~28% thời gian `run_inc`, profile 000250: 2.598 lần trượt × ~3,8 ms).
+- Đo (laptop rảnh, 1 tiến trình, run_inc cấu hình 0): 000250 35,0 s → **60,2 s** (n 32 = 32); 000400 39,9 → 40,8 s, n 29 → **28**.
+- Phản biện: mảnh do raster đặt thường tiếp xúc **chéo/song song** với vật cản ⇒ khoảng cách Euclid giảm rất chậm theo hướng trượt,
+  CA tiến từng bước nhỏ rồi vẫn phải chia đôi ⇒ tốn hơn. Đã hoàn nguyên code.
+- Ghi chú phụ: `run_inc` 1 tiến trình trên 000250 đạt n = 32 trong 35 s (mốc đa worker 60 s: 31).
