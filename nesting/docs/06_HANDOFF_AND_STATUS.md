@@ -24,13 +24,13 @@ python benchmarks/run_bench.py --run-id <ID> --solver-dir ../../wt_b0/nesting --
 ```
 
 ## Việc đang chờ / 3 hành động kế tiếp
-Đã xong: E00a–f, E01-profile, E01a (REJECT), E02a (REJECT), P0-04. Bản hiện hành: `dev/p0` @ commit mới nhất.
-1. **E01b — tăng tốc `_eval_window` bảo toàn kết quả**: cắt vùng `ok` theo `max_cx/max_cy` trước khi xử lý mảng, gộp tính `touch`
-   chỉ khi cần. Kiểm parity: `exp.py` (tất định, deadline None) phải cho bố cục giống hệt trên ≥ 5 file; đo thời gian/lượt.
-2. **E03a — compaction**: đo `improve` thêm bao nhiêu bộ (log số bộ thêm) trên legacy20; set_000250 compaction chiếm ~50% thời gian.
-3. Benchmark lại chỉ khi máy yên (đóng Chrome), ≥ 3 lần lặp cho các ca chênh.
+Đã xong: E00a–f, E01-profile, E01a/E02a (REJECT), P0-04, E01b (KEEP), E01c (REJECT), E03a (số liệu).
+1. **E03b** — không mở lượt greedy mới nếu thời gian còn lại < thời gian ước của một lượt; để `improve` có đủ thời gian.
+   Đo bằng chênh lệch trong cùng lần chạy + ≥ 3 lần lặp legacy20 (cần máy yên).
+2. **Fast path mảnh nhỏ / số lượng lớn** (P2): `tiny` chỉ đạt 93/71.619 bộ.
+3. Đọc toàn văn R3 (Umetani & Murakami) để quyết định line-search raster cho bước nén thay shapely.
 
-Việc khác đã ghi: fast path mảnh nhỏ (P2), sửa XSS web (P3), đọc toàn văn R3/R4/R5.
+**Ổ J: gần đầy (~50 MB trống)** — mỗi run ~3–4 MB; cần user giải phóng trước khi chạy dev60 lần nữa.
 
 ## Giả định đang dùng
 1. Điểm strict (mọi lỗi ⇒ WA = L·W) cho đến khi BTC trả lời.
