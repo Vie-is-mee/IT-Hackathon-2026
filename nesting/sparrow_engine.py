@@ -24,13 +24,37 @@ def item_shape(p, k=64):
 
 
 
+def mrr_angle(verts):
+    """Góc (độ, trong [0, 90)) đưa hộp bao xoay nhỏ nhất của mảnh về song song trục."""
+    from shapely.geometry import Polygon
+    c = list(Polygon(verts).minimum_rotated_rectangle.exterior.coords)
+    (x0, y0), (x1, y1) = c[0], c[1]
+    return round(-math.degrees(math.atan2(y1 - y0, x1 - x0)) % 90.0, 6)
+
+
+def orientations(p, mode):
+    """E16: tập góc cho sparrow. free = xoay tự do (None); ortho4 = 4 góc vuông; mrr4 = 4 góc vuông quanh góc hộp bao
+    nhỏ nhất (trùng ortho4 với mảnh đã nằm theo trục); mix8 = ortho4 ∪ mrr4. Tròn: không cần xoay."""
+    if mode == "free":
+        return None
+    if "radius" in p:
+        return [0.0]
+    o4 = {0.0, 90.0, 180.0, 270.0}
+    if mode == "ortho4":
+        return sorted(o4)
+    t = mrr_angle(p["vertices"])
+    m = {round((t + 90 * k) % 360, 6) for k in range(4)}
+    return sorted(m | o4) if mode == "mix8" else sorted(m)
+
+
 FEAS = {"ExplFeas", "CmprFeas", "Final"}
 MAX_ITEMS = 3000  # dữ liệu train: tối đa 1.428 mảnh ở cận trên; vượt trần => để solver dùng đường cũ
 
 
-def _child(inp, n, secs, workers, sep, seed, q):
+def _child(inp, n, secs, workers, sep, seed, q, orient="mrr4"):
     import spyrrow
-    items = [spyrrow.Item(p["id"], item_shape(p)[0], demand=n * int(p["quantity"]), allowed_orientations=None)
+    items = [spyrrow.Item(p["id"], item_shape(p)[0], demand=n * int(p["quantity"]),
+                          allowed_orientations=orientations(p, orient))
              for p in inp["pieces"]]
     inst = spyrrow.StripPackingInstance("x", strip_height=float(inp["W"]), items=items)
     cfg = spyrrow.StripPackingConfig(early_termination=False, total_computation_time=max(1, int(secs)),
@@ -82,7 +106,7 @@ def build_output(inp, placed):
     return {"placements": out}
 
 
-def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None):
+def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, orient="mrr4"):
     t0 = time.time()
     deadline = t0 + budget
     spec = validator.validate_input(inp)
@@ -97,7 +121,7 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None):
     ctx = mp.get_context("spawn")
     while n <= ub and time.time() < deadline - 2:
         q = ctx.Queue()
-        pr = ctx.Process(target=_child, args=(inp, n, deadline - time.time(), workers, sep, seed + n, q), daemon=True)
+        pr = ctx.Process(target=_child, args=(inp, n, deadline - time.time(), workers, sep, seed + n, q, orient), daemon=True)
         pr.start()
         ok = False
         while time.time() < deadline:
