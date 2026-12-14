@@ -463,6 +463,7 @@ def ruin_recreate(pk, recs, deadline, rng, ub):
         return (len({r[0] for r in rs}), -max((r[2] + r[1].w for r in rs), default=0.0))
 
     best, tries, acc = recs, 0, 0
+    pk.rr_t_acc = None  # chẩn đoán: thời điểm (epoch) lần nhận cuối
     while time.time() < deadline:
         right = {}
         for r in best:
@@ -481,6 +482,7 @@ def ruin_recreate(pk, recs, deadline, rng, ub):
             break
         if key(pk.last_recs) > key(best):
             best, acc = pk.last_recs, acc + 1
+            pk.rr_t_acc = time.time()
     return best, tries, acc
 
 
@@ -527,6 +529,7 @@ def worker(args, report=None):
     k = wid
     run_times = []  # thời gian mỗi lượt greedy (gồm dựng Packer nếu có)
     guard = bool(CFG_OVERRIDE.get("greedy_guard"))
+    gns, t_best = [], None  # chẩn đoán: n từng lượt greedy, thời điểm có bản greedy tốt nhất
     while time.time() < greedy_end or best is None:
         if time.time() > deadline and best is not None:
             break
@@ -548,9 +551,11 @@ def worker(args, report=None):
         else:
             full = pk.run(ub, cfg["order"], deadline, rng, cfg["group"])
         run_times.append(time.time() - t_run)
+        gns.append(len(full))
         cand = (len(full), -used_length(full, None if inc else pk.res))
         if best is None or cand > best[:2]:
             best = (cand[0], cand[1], pk, full, cfg, list(pk.last_recs) if inc else None)
+            t_best = round(time.time() - t_start, 1)
             if report is not None:  # checkpoint ngay khi có lời giải tốt hơn
                 report("ckpt", (best[0], best[1], _out(pk, full, cfg), cfg))
         if pk.hit_deadline:
@@ -558,6 +563,7 @@ def worker(args, report=None):
     if best is None:
         return None
     n, negl, pk, full, cfg, recs = best
+    diag = dict(g_runs=len(gns), g_ns=sorted(set(gns)), t_gbest=t_best)
     if report is not None:
         report("ckpt", (n, negl, _out(pk, full, cfg), cfg))
     if cfg.get("inc") and CFG_OVERRIDE.get("rr") and recs:
@@ -567,9 +573,10 @@ def worker(args, report=None):
         full2 = {}
         for (s_, o_, x_, y_, _, _) in recs2:
             full2.setdefault(s_, []).append((o_, x_, y_))
-        cfg = dict(cfg, n_greedy=n, rr_tries=tries, rr_acc=acc, t_greedy_end=None)
+        t_acc = None if pk.rr_t_acc is None else round(pk.rr_t_acc - t_start, 1)
+        cfg = dict(cfg, n_greedy=n, rr_tries=tries, rr_acc=acc, t_rr_acc=t_acc, t_greedy_end=None, **diag)
         return (len(full2), -used_length(full2, None), pk.to_output_mm(full2), cfg)
-    cfg = dict(cfg, n_greedy=n, t_greedy_end=round(time.time() - t_start, 2))  # E03a: đo đóng góp của improve
+    cfg = dict(cfg, n_greedy=n, t_greedy_end=round(time.time() - t_start, 2), **diag)  # E03a: đo đóng góp của improve
     try:
         if cfg.get("inc"):
             lay = improve_layout(pk, Layout.from_mm(pk, full), deadline, rng)
@@ -632,12 +639,32 @@ def select_valid(inp, results, verbose=False):
     return out, vcheck(inp, out)
 
 
+def _solve_sparrow(inp, hard, verbose):
+    """E15: engine sparrow; None nếu thiếu spyrrow / lỗi / không ra lời giải (khi đó solve() chạy đường cũ với thời gian còn lại)."""
+    try:
+        import sparrow_engine
+        log = {}
+        out = sparrow_engine.ladder(inp, hard - time.time() - 0.5, float(CFG_OVERRIDE.get("sp_start", 0.5)),
+                                    int(CFG_OVERRIDE.get("sp_workers", os.cpu_count() or 4)),
+                                    float(CFG_OVERRIDE.get("sp_sep", 1.02)), int(CFG_OVERRIDE.get("sp_seed", 0)), log)
+        if verbose:
+            print("sparrow=" + json.dumps(log), file=sys.stderr)
+        return out
+    except Exception as e:
+        print(f"sparrow lỗi: {type(e).__name__}: {e}", file=sys.stderr)
+        return None
+
+
 def solve(inp, time_limit=100.0, verbose=False, workers=None, t_start=None, reserve=2.0):
     """time_limit là ngân sách end-to-end tính từ t_start (mặc định: lúc gọi solve).
     reserve: giây dành cho kiểm lời giải + ghi file sau khi dừng tìm kiếm."""
     t0 = time.time() if t_start is None else t_start
     hard = t0 + time_limit - reserve  # coordinator dừng cứng tại đây
     deadline = hard - 1.0  # worker dừng mềm sớm hơn để kịp gửi kết quả
+    if CFG_OVERRIDE.get("engine") == "sparrow":  # E15
+        out = _solve_sparrow(inp, hard, verbose)
+        if out is not None:
+            return out
     if workers is None:
         workers = max(1, min(12, (os.cpu_count() or 2) // 2))
     results, log = [], []
@@ -682,6 +709,9 @@ def solve(inp, time_limit=100.0, verbose=False, workers=None, t_start=None, rese
     if verbose:
         ns = sorted((r[0] for r in results if r is not None), reverse=True)
         gi = [(r[3].get("n_greedy"), r[0], r[3].get("t_greedy_end")) for r in results if r is not None]
+        dg = [{k: r[3].get(k) for k in ("res", "g_runs", "g_ns", "t_gbest", "rr_tries", "rr_acc", "t_rr_acc")}
+              for r in results if r is not None]
+        print("diag=" + json.dumps(dg), file=sys.stderr)
         print(f"n={rep['n_strict']} all={ns} greedy->final={gi} t={time.time() - t0:.1f}s {'; '.join(log)}", file=sys.stderr)
     return out
 
