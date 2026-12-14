@@ -332,3 +332,20 @@ Input ở `runs_tmp/synth/` (ngoài repo): `mixed` (2 chữ nhật, chữ L, tr�
 - Lưu ý đánh đổi: bản mới dùng gần hết ngân sách (wall TB 97,6 s vs 61,4 s). Theo đề, WA bằng nhau thì nhanh hơn thắng; WA chỉ phụ thuộc
   n ⇒ khi nhiều đội cùng n, thời gian quyết định. Cân nhắc sau: dừng sớm khi R&R không cải thiện lâu (cần đo, không đoán).
 - Holdout150 từ giờ coi là "đã dùng"; quyết định vòng 2 dùng `dev2`, xác nhận cuối bằng `holdout2`.
+
+### 2026-12-14/15 · Phản biện sau C1 + E15-proto · engine sparrow (R10) — **SƠ BỘ, chờ A/B Kaggle**
+- **Chẩn đoán (cục bộ, 6 ca dev2, -v, có thêm g_runs/t_gbest/rr_*):** mỗi worker chỉ chạy **1–2 lượt greedy** trong 40 s và
+  R&R thử 2–9 lần. Tìm kiếm rất nông vì mỗi lần đặt mảnh là nhiều phép numpy/shapely ở Python ⇒ tinh chỉnh vòng 2
+  (res, greedy_frac, vùng ruin) chỉ đẩy được vài bộ. Câu hỏi đặt lại: có bộ máy va chạm nhanh hơn hàng bậc đã kiểm chứng không?
+- **Nguồn:** sparrow (R10, SOTA strip packing bất quy tắc, MIT) + jagua-rs (MPL-2.0) qua spyrrow 0.10.0 (MIT, wheel PyPI).
+  Thể lệ Điều 9 cho phép thư viện/mã nguồn mở có giấy phép phù hợp, phải khai báo (AI_DISCLOSURE / README).
+- **Quy đổi:** knapsack → chuỗi bài toán quyết định: với n, strip packing cao W, demand = n·quantity; khả thi nếu chiều dài
+  ≤ L. Leo thang n (bắt đầu 0,5·UB, bước thích nghi n·L/w), tiến trình con gửi lời giải khả thi đầu tiên ≤ L, cha kiểm
+  validator strict rồi chuyển n + 1. Tròn → 64-giác ngoại tiếp. Trần 3.000 mảnh (train tối đa 1.428) ⇒ vượt thì đường cũ.
+  Thiếu spyrrow / lỗi ⇒ đường cũ. Bật bằng `--override '{"engine": "sparrow"}'` (mặc định CHƯA đổi).
+- **Kết quả cục bộ (i5-1135G7, 95 s, 1 seed; bản cũ chạy 2 ca song song lúc chẩn đoán nên so sánh chưa công bằng):**
+  6/6 ca tăng: 6→7, 16→17, 9→10, 13→14, 26→28, 30→31 (tổng 100 → 107), mọi lời giải strict hợp lệ.
+  Lần nâng n thành công cuối ở giây 14–47; n + 1 thất bại với chiều dài khả thi ngắn nhất còn > L 1,5–5,9%
+  (6.295 / 6.354 / 6.092 mm) ⇒ 50–80 s cuối không mua thêm bộ. Hướng tiếp: (a) tăng mật độ mỗi bước (E16: góc xoay,
+  tham số mẫu), (b) dừng sớm khi vô vọng (tiêu chí phụ thời gian chạy).
+- **E15 (Kaggle khiemvn, 3 kernel × 20 ca dev2, A = C1 mặc định vs B = sparrow, @100 s, AB/BA):** đang chạy từ 23:59.

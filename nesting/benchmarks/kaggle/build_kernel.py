@@ -38,7 +38,7 @@ def cell(src):
             "source": src.splitlines(keepends=True)}
 
 
-def build(owner, slug, dataset, cmds, out):
+def build(owner, slug, dataset, cmds, out, wheels=""):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     data = "/kaggle/working/data/ITHackathon/train"
@@ -55,7 +55,12 @@ def build(owner, slug, dataset, cmds, out):
              "if not os.path.exists('/kaggle/working/data/ITHackathon/train'):\n"
              "    os.symlink(DATA, '/kaggle/working/data/ITHackathon/train')\n"
              "print('DATA', DATA, len(os.listdir(DATA)))\n"
-             "print(sorted(os.listdir(W)))\n"),
+             "print(sorted(os.listdir(W)))\n"
+             "WH = sorted(glob.glob('/kaggle/input/**/spyrrow-*.whl', recursive=True))  # E15: dataset wheel, cài offline\n"
+             "if WH:\n"
+             "    r = subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--no-index', '--find-links', os.path.dirname(WH[0]), 'spyrrow'], capture_output=True, text=True)\n"
+             "    print('pip', r.returncode, r.stdout[-2000:], r.stderr[-2000:])\n"
+             "    import importlib; importlib.invalidate_caches(); import spyrrow; print('spyrrow', spyrrow.__version__)\n"),
         cell("import platform, numpy, scipy, shapely\n"
              "print('nproc', os.cpu_count(), platform.processor())\n"
              "print(subprocess.run(['bash', '-lc', 'lscpu | head -20; free -g'], capture_output=True, text=True).stdout)\n"
@@ -75,7 +80,7 @@ def build(owner, slug, dataset, cmds, out):
     (out / "notebook.ipynb").write_text(json.dumps(nb, ensure_ascii=False), encoding="utf-8")
     meta = {"id": f"{owner}/{slug}", "title": slug, "code_file": "notebook.ipynb", "language": "python",
             "kernel_type": "notebook", "is_private": True, "enable_gpu": False, "enable_tpu": False,
-            "enable_internet": False, "dataset_sources": [f"{owner}/{dataset}"], "competition_sources": [],
+            "enable_internet": False, "dataset_sources": [f"{owner}/{dataset}"] + ([f"{owner}/{wheels}"] if wheels else []), "competition_sources": [],
             "kernel_sources": [], "model_sources": []}
     (out / "kernel-metadata.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
     # kiểm nbformat + compile từng cell
@@ -94,6 +99,7 @@ if __name__ == "__main__":
     ap.add_argument("--out", required=True)
     ap.add_argument("--cmd", action="append", default=[])
     ap.add_argument("--cmd-file", default="")
+    ap.add_argument("--wheels", default="", help="slug dataset chứa *.whl (vd nest-wheels), cài offline")
     a = ap.parse_args()
     cmds = a.cmd + ([x for x in Path(a.cmd_file).read_text(encoding="utf-8").splitlines() if x.strip()] if a.cmd_file else [])
-    print(build(a.owner, a.slug, a.dataset, cmds, a.out))
+    print(build(a.owner, a.slug, a.dataset, cmds, a.out, a.wheels))

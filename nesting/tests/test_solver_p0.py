@@ -140,3 +140,30 @@ def test_cli_inc_rr_many_small_pieces_bounded(tmp_path):
     rep = check(TINY_POLY, out)
     assert rep["valid"] and rep["n_strict"] >= 1, (rep["n_strict"], err[-500:])
     assert wall < 20 + 2.0, wall
+
+
+def _has_spyrrow():
+    try:
+        import spyrrow  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+@pytest.mark.skipif(not _has_spyrrow(), reason="chưa cài spyrrow (engine sparrow, E15)")
+def test_cli_sparrow_engine_valid_on_real_case(tmp_path):
+    """E15: engine sparrow qua CLI phải ra lời giải strict hợp lệ, có bộ, đúng giờ."""
+    inp = json.loads((DATA / "set_000300.json").read_text())
+    out, wall, err = run_cli(tmp_path, inp, 20, override='{"engine": "sparrow"}')
+    rep = check(inp, out)
+    assert rep["valid"] and rep["n_strict"] >= 1, (rep["n_strict"], err[-800:])
+    assert "sparrow=" in err, err[-800:]
+    assert wall < 20 + 2.0, wall
+
+
+def test_cli_sparrow_engine_falls_back_when_too_many_items(tmp_path):
+    """E15: quá nhiều mảnh (vượt MAX_ITEMS) hoặc thiếu spyrrow => solver dùng đường cũ, vẫn hợp lệ."""
+    out, wall, err = run_cli(tmp_path, TINY_POLY, 15, override='{"engine": "sparrow"}')
+    rep = check(TINY_POLY, out)
+    assert rep["valid"] and rep["n_strict"] >= 1, (rep["n_strict"], err[-800:])
+    assert wall < 15 + 2.0, wall

@@ -17,6 +17,7 @@ hiểu biết chung về các công trình này, **phải đọc toàn văn trư
 | R7 | Elkeran (2013), A new approach for sheet nesting problem using guided cuckoo search and pairwise clustering, EJOR 231(3):757–769 | 10.1016/j.ejor.2013.06.020 | M |
 | R8 | Oliveira, Gomes, Ferreira (2000), TOPOS – A new constructive algorithm for nesting problems, OR Spektrum 22(2):263–284 | 10.1007/s002910050105 | M |
 | R9 | Schrimpf, Schneider, Stamm-Wilbrandt, Dueck (2000), Record Breaking Optimization Results Using the Ruin and Recreate Principle, J. Comput. Phys. 159(2):139–171 | 10.1006/jcph.1999.6413 | M (Crossref 14/12/2026; abstract chưa lấy được). Dùng nguyên lý: gỡ một phần lời giải rồi dựng lại, nhận nếu tốt hơn — E11 |
+| R10 | Gardeyn, Vanden Berghe, Wauters (2025), An open-source heuristic to reboot 2D nesting research (sparrow), arXiv 2509.13329; cùng nhóm: Decoupling Geometry from Optimization in 2D Irregular C&P Problems: an Open-Source Collision Detection Engine (jagua-rs), arXiv 2508.08341 | arXiv 2509.13329 / 2508.08341 | M (abstract + bảng kết quả qua tìm kiếm 14/12/2026). Mã: github.com/JeroenGar/sparrow (MIT), jagua-rs (MPL-2.0), wrapper Python spyrrow 0.10.0 (MIT, PyPI, có wheel manylinux cp310–313). Báo cáo SOTA strip packing bất quy tắc (vd TROUSERS 92,62%). Dùng ở E15: quy đổi knapsack → chuỗi strip packing quyết định |
 
 Lưu ý sửa hồ sơ: `thuyet-minh.md` ghi TOPOS ở "OR Spectrum"; Crossref ghi "OR Spektrum" (tên cũ của tạp chí); DOI Egeblad là `…2005.11.063`.
 
