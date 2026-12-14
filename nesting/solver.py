@@ -160,6 +160,8 @@ class Packer:
         self.WW = min(self.gx, self.back + self.maxmw + 4)
         self.F = (next_fast_len(self.gy, real=True), next_fast_len(self.WW, real=True))
         self._specs = {}
+        self.deadline = None
+        self.hit_deadline = False
 
     def _spec(self, ori, which):
         """Phổ FFT (liên hợp) của mặt nạ/vành, tính một lần cho mỗi góc xoay."""
@@ -179,6 +181,9 @@ class Packer:
             src = (grid[:, x0:x0 + WW] > 0.5).astype(np.float32) + self.wall[:, x0:x0 + WW]
             S = rfft2(src, s=self.F, workers=FFT_WORKERS)
         for ori in t["oris"]:
+            if self.deadline and time.time() > self.deadline:  # hết giờ giữa lúc quét: dừng ngay
+                self.hit_deadline = True
+                return best
             max_cx = int(math.floor((self.L - ori.w) / res + 1e-9))
             max_cy = int(math.floor((self.W - ori.h) / res + 1e-9))
             if max_cx < 0 or max_cy < 0:
@@ -229,6 +234,7 @@ class Packer:
         """Xếp tối đa n_target bộ. Có thể bắt đầu từ lưới đã có sẵn mảnh (grid)."""
         res, P = self.res, self.P
         self.hit_deadline = False
+        self.deadline = deadline
         if grid is None:
             grid = np.zeros((self.gy, self.gx), np.float32)
         # xếp theo nhóm `group` bộ một lần; trong nhóm, mảnh lớn trước
@@ -263,9 +269,11 @@ class Packer:
                 break
             t = self.types[ti]
             best = self.find(grid, t, frontier, full=False)
-            if best is None:
+            if best is None and not self.hit_deadline:
                 # cuối tấm: quét toàn bộ để lấp lỗ trống phía sau
                 best = self.find(grid, t, frontier, full=True)
+            if self.hit_deadline:
+                break  # kết quả quét dở không đáng tin: không đặt, không gỡ bộ
             if best is None:
                 # bỏ cả bộ s
                 dropped.add(s)
@@ -346,6 +354,8 @@ def worker(args, report=None):
         cand = (len(full), -used_length(full, pk.res))
         if best is None or cand > best[:2]:
             best = (cand[0], cand[1], pk, full, cfg)
+            if report is not None:  # checkpoint ngay khi có lời giải tốt hơn
+                report("ckpt", (best[0], best[1], pk.to_output(full), cfg))
         if pk.hit_deadline:
             break
     if best is None:
