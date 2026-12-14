@@ -343,9 +343,14 @@ def worker(args, report=None):
     packers = {}
     best = None  # (n, -length, pk, full, cfg)
     k = wid
+    run_times = []  # thời gian mỗi lượt greedy (gồm dựng Packer nếu có)
+    guard = bool(CFG_OVERRIDE.get("greedy_guard"))
     while time.time() < greedy_end or best is None:
         if time.time() > deadline and best is not None:
             break
+        if guard and best is not None and time.time() + max(run_times) > greedy_end:
+            break  # E03b: lượt mới nhiều khả năng vượt mốc greedy -> để thời gian cho improve
+        t_run = time.time()
         cfg = random_config(rng, k)
         k += 1000
         key = (cfg["res"], cfg["extra"], cfg["back"])
@@ -356,6 +361,7 @@ def worker(args, report=None):
         ub = int(inp["L"] * inp["W"] // pk.set_area)
         # P0: không còn "deadline + 15 s"; hết giờ thì run trả các bộ đã hoàn chỉnh
         full = pk.run(ub, cfg["order"], deadline, rng, cfg["group"])
+        run_times.append(time.time() - t_run)
         cand = (len(full), -used_length(full, pk.res))
         if best is None or cand > best[:2]:
             best = (cand[0], cand[1], pk, full, cfg)
