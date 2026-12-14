@@ -10,9 +10,9 @@
   - `runs_tmp/` — log stdout của các batch.
 
 ## Bản tốt nhất đã kiểm
-- **B0** (tag `B0`): baseline gốc. Hợp lệ trên legacy20 nhưng có lỗi an toàn với hình tròn + không có cận thời gian cứng.
-- **B0-fixed** (`dev/p0`): **bản hiện hành**, đã qua gate P0. legacy20 @60 s, 4 worker, laptop: 20/20 hợp lệ, tổng n 341,
-  tổng WA_strict 52.635.085,01 mm², wall max 57,5 s (B0: n 339, wall max 76,8 s). Chi tiết: `05_DECISION_LOG.md` E00a–c.
+- **C1** (tag cục bộ `C1`, nhánh `dev/p0`, 14/12): mặc định `inc + rr`. Holdout150 @100 s Kaggle: n 2.585 vs 2.511 của B0-fixed
+  (+74, 70/0), 150/150 hợp lệ, wall max 98 s. dev60: 971 vs 947.
+- **B0-fixed** (rollback: `--override '{"inc": false, "rr": false}'` hoặc commit trước C1). **B0**: tag `B0`.
 
 ## Tái lập
 ```bash
@@ -23,20 +23,11 @@ python benchmarks/run_bench.py --run-id <ID> --inputs legacy20 --time 60 --worke
 python benchmarks/run_bench.py --run-id <ID> --solver-dir ../../wt_b0/nesting --inputs legacy20 --time 60 --workers 4   # B0
 ```
 
-## Việc đang chờ / hành động kế tiếp (cập nhật 14/12 ~22:05)
-Kết luận chính đến giờ (chi tiết `05_DECISION_LOG.md`):
-- **E08 KEEP `inc`**: dev60 @100 s, 947 → 969 (+22, thắng 22 / thua 0, p < 1e-4), 60/60 hợp lệ.
-- E11 (prototype) ruin & recreate đuôi: +3 legacy20; đã tích hợp (`rr`, cần `inc`) — E12 đang đo trên dev60.
-- E12-fix: `run_inc` O(n²) với rất nhiều mảnh (synth tiny n = 0, 113 s) ⇒ đã sửa, parity trùng; 128/128 test pass.
-- REJECT: E03b, E04 (OMP raster), E06 (NFP Python), E07b (CA), E09 (greedy_frac 1), E10 (raster sát); E05 res 2 không đáng.
-Đang chạy (Kaggle CPU, notebook private):
-1. **E12** dev60: `inc` vs `inc+rr` (nguyenminhtric `nest-e12-rr-dev60-h1/h2`).
-2. **E13 holdout150** (dùng 1 lần để chốt): A mặc định hiện hành vs B `{"inc": true, "rr": true}` (khiemvn `nest-e13-holdout-p1..p3`,
-   nguyenminhtric `p4, p5`; mỗi kernel 30 ca, ghép cặp AB/BA).
-Khi xong: gộp `records.jsonl` các phần (`results/runs/E13_*`), `python benchmarks/compare_runs.py` ⇒ nếu B thắng có ý nghĩa và
-không có ca không hợp lệ / timeout ⇒ **đổi mặc định** (`random_config`/`_rand_cfg` qua CFG_OVERRIDE mặc định `inc`, `rr`), chạy lại
-toàn bộ test, cập nhật README/AI_DISCLOSURE. Nếu E12 cho `rr` trung tính ⇒ cân nhắc chỉ bật `inc`.
-Ý tưởng kế (chưa làm): ruin theo vùng giữa tấm (không chỉ đuôi); tỉ lệ greedy/R&R; res 3 dưới `inc`.
+## Việc đang chờ / hành động kế tiếp (cập nhật 14/12 ~23:40)
+1. **E14** (đang chạy, nguyenminhtric `nest-e14-rr-dev2-h1/h2`): dev2, `inc` vs `inc+rr` — đo riêng đóng góp của `rr`.
+2. Vòng 2 (quyết định trên `dev2`, xác nhận `holdout2`): (a) khi `inc` chỉ dùng res 4 (A05); (b) dừng sớm khi R&R không cải thiện
+   (lợi về thời gian — tiêu chí phụ của đề); (c) ruin theo vùng giữa tấm.
+3. Đội cần: điền AI_DISCLOSURE; quyết định push lịch sử `dev/p0` lên GitHub (chưa push).
 
 ## Giả định đang dùng
 1. Điểm strict (mọi lỗi ⇒ WA = L·W) cho đến khi BTC trả lời.

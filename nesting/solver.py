@@ -490,7 +490,11 @@ def used_length(full, res):
     return max((cx * r + ori.w for v in full.values() for (ori, cx, cy) in v), default=0.0)
 
 
-CFG_OVERRIDE = {}  # thí nghiệm: ép khóa cấu hình cho mọi lượt (--override '{"res": 3.0}')
+# Mặc định từ 14/12/2026 (E08 dev60 +22, E13 holdout150 +74 / 70 thắng / 0 thua, xem docs/05):
+#   inc = nén chính xác từng mảnh khi đặt; rr = ruin & recreate đuôi sau pha greedy.
+# Tái lập bản trước (B0-fixed): --override '{"inc": false, "rr": false}'.
+DEFAULT_CFG = {"inc": True, "rr": True}
+CFG_OVERRIDE = dict(DEFAULT_CFG)  # thí nghiệm: ép khóa cấu hình cho mọi lượt (--override '{"res": 3.0}')
 
 
 def random_config(rng, k):

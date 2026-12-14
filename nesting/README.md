@@ -34,9 +34,13 @@ git clone https://github.com/miqua2308/ITHackathon.git ../data/ITHackathon
 2. **Raster bảo thủ.** Mảnh được nới thêm `g/2 + 0,02 + ô·√2/2` trước khi đánh dấu ô. Hai mặt nạ không chồng nhau thì hai mảnh thật chắc chắn cách nhau hơn 1 mm. Vì vậy mọi vị trí tìm trên lưới đều hợp lệ về hình học.
 3. **Bottom-Left Fill có điểm tiếp xúc.** Vị trí khả thi được tìm bằng tương quan FFT. Phổ của mặt nạ được lưu sẵn, cửa sổ tìm kiếm cố định ở sát "mặt trước" đang xếp. Điểm của mỗi vị trí bằng mép phải trừ β × độ dài tiếp xúc với mảnh khác hoặc mép vải, nên mảnh được ưu tiên ôm sát nhau.
 4. **Không có bộ dở dang.** Nếu một mảnh không còn chỗ, cả bộ chứa nó bị gỡ ra.
-5. **Đa khởi tạo song song.** Nhiều tiến trình chạy với thứ tự mảnh, trọng số β và độ phân giải ngẫu nhiên.
-6. **Nén vector chính xác** ([compact.py](compact.py)). Từng mảnh được trượt sang trái rồi xuống dưới bằng khoảng cách chính xác của Shapely cho đến khi khe còn 1,02 mm. Phần vải được giải phóng dùng để nhồi thêm bộ. Bước này lặp đến khi hết giờ.
-7. **Xuất kết quả.** Tọa độ được tính lại từ đỉnh gốc bằng phép xoay và dời, in 9 chữ số thập phân. Thứ tự đỉnh giữ nguyên như đầu vào.
+5. **Nén chính xác ngay khi đặt** (`Packer.run_inc`, mặc định từ 14/12). Lưới chỉ dùng để chọn chỗ; mảnh vừa đặt được trượt trái → xuống → trái bằng khoảng cách chính xác (Shapely) tới khi khe còn 1,02 mm, rồi được đóng dấu lại lên lưới bằng **hình thật** đã trượt. Nhờ vậy mảnh sau thấy chỗ trống thật thay vì khoảng hở ~6,7 mm do raster bảo thủ. (Căn cứ: bước Construct + Compact của Umetani & Murakami 2022; đo: raster res 4 làm mảnh phình 9–14% diện tích trong pha tìm kiếm.)
+6. **Đa khởi tạo song song.** Nhiều tiến trình chạy với thứ tự mảnh, trọng số β và độ phân giải ngẫu nhiên.
+7. **Ruin & recreate phần đuôi** (mặc định từ 14/12). Sau pha greedy, mỗi tiến trình lặp lại: gỡ 1–3 bộ có mép phải lớn nhất, xếp lại bằng bước 5 với thứ tự và β ngẫu nhiên, nhận nếu được thêm bộ hoặc cùng số bộ mà ngắn hơn (nguyên lý ruin & recreate, Schrimpf et al. 2000).
+8. **Nén vector + nhồi thêm bộ** ([compact.py](compact.py)) — đường cũ, chỉ dùng khi tắt bước 5 (`--override '{"inc": false, "rr": false}'` tái lập bản trước).
+9. **Xuất kết quả.** Tọa độ được tính lại từ đỉnh gốc bằng phép xoay và dời, in 9 chữ số thập phân. Thứ tự đỉnh giữ nguyên như đầu vào.
+
+Kết quả kiểm chứng (Kaggle CPU 4 vCPU, `--time 100`, ghép cặp cùng máy): dev60 947 → 971 bộ; holdout150 (tập giữ riêng, chạy một lần) 2.511 → **2.585** bộ (+74; 70 ca tăng, 0 ca giảm); mọi lời giải hợp lệ, wall tối đa 98 s. Chi tiết: [docs/05_DECISION_LOG.md](docs/05_DECISION_LOG.md).
 
 ## Cấu trúc
 
