@@ -223,9 +223,15 @@ Input ở `runs_tmp/synth/` (ngoài repo): `mixed` (2 chữ nhật, chữ L, tr�
 - Bài học: trước khi cài thuật toán tìm kiếm mạnh, phải kiểm **biểu diễn hình học** mà nó chạy trên có để lại đủ dư địa không
   (ở đây 9–14% diện tích bị khóa bởi phần đệm raster ≈ cỡ 1 bộ cần thêm). Câu hỏi kế: độ phân giải có phải nút thắt thật? ⇒ E05.
 
-### 2026-12-14 · E05 · Chẩn đoán trần độ phân giải (Kaggle CPU, legacy20, 240 s, 4 worker) — đang chạy
+### 2026-12-14 · E05 · Chẩn đoán trần độ phân giải (Kaggle CPU, legacy20, 240 s, 4 worker) — **không đầu tư res 2**
 - E05a mặc định (res 4/3) vs E05b `--override '{"res": 2.0}'`, cùng ngân sách dài 240 s (`run_bench --hard-timeout 300`, chỉ chẩn
   đoán; không phải cấu hình nộp). Nếu res 2 thắng rõ ở ngân sách dài ⇒ đáng đầu tư tăng tốc để res mịn chạy kịp 100 s; nếu không ⇒ bỏ.
+- Kết quả (Xeon 2,2 GHz 4 vCPU): E05a n **343**, E05b res 2 n **346** (+3; thắng 4 / thua 1; sign test p = 0,375), 20/20 hợp lệ cả hai;
+  E05b wall max 201 s, RSS đỉnh 2,7 GB.
+- Đọc: trần lợi ích của raster mịn **nhỏ** (+0,9%) dù cho gấp 2,4 lần thời gian ⇒ khi đã có nén chính xác, độ phân giải không phải
+  nút thắt chính; E07 (`inc`) đạt +4 ở 60 s/1 tiến trình với chi phí thấp hơn nhiều. Không làm tăng tốc res 2.
+- Phát hiện phụ: ở 240 s solver **tự dừng sớm** (wall 110–145 s) vì `improve` thoát khi không nhồi thêm được bộ ⇒ thời gian thừa bị
+  bỏ phí; ủng hộ E09 (dồn thời gian cho multi-start).
 
 ### 2026-12-14 · E03b · `greedy_guard` (chặn lượt greedy mới khi dự đoán vượt mốc 40%) — **REJECT (giữ cờ, mặc định tắt)**
 - Laptop rảnh (không Chrome), legacy20, 60 s, 4 worker, xen kẽ guard r1 → mốc r3 → guard r2:
