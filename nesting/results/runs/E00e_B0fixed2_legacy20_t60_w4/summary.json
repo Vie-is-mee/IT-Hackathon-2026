@@ -1,0 +1,12 @@
+{
+ "run_id": "E00e_B0fixed2_legacy20_t60_w4",
+ "cases": 20,
+ "invalid": 0,
+ "timeouts": 0,
+ "total_n_strict": 338,
+ "total_WA_strict": 53456847.86318549,
+ "wall_max": 58.53100000000086,
+ "wall_mean": 55.254650000000126,
+ "wall_p95": 58.53100000000086,
+ "peak_rss_mb_max": 1111.99609375
+}

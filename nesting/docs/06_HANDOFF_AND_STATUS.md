@@ -24,12 +24,13 @@ python benchmarks/run_bench.py --run-id <ID> --solver-dir ../../wt_b0/nesting --
 ```
 
 ## Việc đang chờ / 3 hành động kế tiếp
-1. **E01-profile** (≤ 15 phút, legacy20 3 file): đo thời gian theo giai đoạn (Orientation, FFT window, full scan, compact, raster, validate)
-   và RSS từng tiến trình → xác định nút thắt trước khi chọn hướng tối ưu.
-2. **E00d — XONG**: dev60 B0-fixed n=940, WA_strict 160.107.174,9955; 1 ca vượt 5,7 s do nghi áp lực RAM (xem Decision Log).
-3. **E01/E02 smoke trên legacy20** (mỗi cấu hình ~20 phút): res 3 vs 4 cố định; `n_extra` 4/8 góc. Chỉ đưa cấu hình không tệ hơn lên dev60.
+Đã xong: E00a–f, E01-profile, E01a (REJECT), E02a (REJECT), P0-04. Bản hiện hành: `dev/p0` @ commit mới nhất.
+1. **E01b — tăng tốc `_eval_window` bảo toàn kết quả**: cắt vùng `ok` theo `max_cx/max_cy` trước khi xử lý mảng, gộp tính `touch`
+   chỉ khi cần. Kiểm parity: `exp.py` (tất định, deadline None) phải cho bố cục giống hệt trên ≥ 5 file; đo thời gian/lượt.
+2. **E03a — compaction**: đo `improve` thêm bao nhiêu bộ (log số bộ thêm) trên legacy20; set_000250 compaction chiếm ~50% thời gian.
+3. Benchmark lại chỉ khi máy yên (đóng Chrome), ≥ 3 lần lặp cho các ca chênh.
 
-Việc khác đã ghi: fast path mảnh nhỏ (P2), sửa XSS web (P3), đọc toàn văn R3/R4/R5 (nâng mức bằng chứng).
+Việc khác đã ghi: fast path mảnh nhỏ (P2), sửa XSS web (P3), đọc toàn văn R3/R4/R5.
 
 ## Giả định đang dùng
 1. Điểm strict (mọi lỗi ⇒ WA = L·W) cho đến khi BTC trả lời.
@@ -37,6 +38,6 @@ Việc khác đã ghi: fast path mảnh nhỏ (P2), sửa XSS web (P3), đọc t
 3. Laptop đo: i5-1135G7 4C/8T, 7,7 GB RAM (ít RAM trống) ⇒ 4 worker.
 
 ## Blockers / cần người dùng hoặc BTC
-- ~~Quyền đọc repo GitHub~~ — user xác nhận 14/12: ZIP là bản mới nhất.
+- Repo GitHub đã public (14/12), trùng B0. Chưa push lịch sử P0 — chờ user quyết định.
 - Câu hỏi BTC ở `00 §3`.
 - Quyết định công khai repo trước 26/12 (Điều 9) — đội quyết định, không tự làm.
