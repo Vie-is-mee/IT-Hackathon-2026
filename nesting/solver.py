@@ -464,7 +464,7 @@ def worker(args, report=None):
     from compact import Layout, improve, improve_layout
     rng = np.random.default_rng(1000 + wid)
     t_start = time.time()
-    greedy_end = t_start + 0.4 * (deadline - t_start)
+    greedy_end = t_start + float(CFG_OVERRIDE.get("greedy_frac", 0.4)) * (deadline - t_start)  # E09: tỉ lệ thời gian greedy
     packers = {}
     best = None  # (n, -length, pk, full, cfg)
     k = wid
