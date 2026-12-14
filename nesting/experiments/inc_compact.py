@@ -74,7 +74,8 @@ class IncPacker(Packer):
             return ox, oy, g
         return best
 
-    def run_inc(self, n_target, order="area", deadline=None, rng=None):
+    def run_inc(self, n_target, order="area", deadline=None, rng=None, init=None):
+        """init: recs giữ cố định (đóng dấu trước), dùng cho ruin & recreate (E11); bộ mới đánh số tiếp theo."""
         res, P = self.res, self.P
         self.deadline, self.hit_deadline = deadline, False
         grid = np.zeros((self.gy, self.gx), np.float32)
@@ -82,7 +83,17 @@ class IncPacker(Packer):
         need = sum(t["qty"] for t in self.types)
         geoms, boxes, recs = [], [], []  # recs: (s, ori, ox, oy, stamp)
         frontier = P
-        for s in range(n_target):
+        s_start = 0
+        for r in (init or []):
+            r0, r1, c0, c1, cov = r[4]
+            grid[r0:r1, c0:c1] += cov
+            g = Polygon(r[1].local + np.array([r[2], r[3]]))
+            geoms.append(g)
+            boxes.append(g.bounds)
+            recs.append(r)
+            frontier = max(frontier, c1)
+            s_start = max(s_start, r[0] + 1)
+        for s in range(s_start, n_target):
             its = sorted([ti for ti, t in enumerate(self.types) for _ in range(t["qty"])], key=lambda ti: -keys[ti])
             placed_here = 0
             for ti in its:
@@ -205,6 +216,37 @@ def run_inc_tight(pc, pt, n_target, deadline, rng):
     return keep, st
 
 
+def ruin_recreate(pk, recs, end, rng, U, log):
+    """E11 (R9: ruin & recreate, Schrimpf et al. 2000) áp cho đuôi bố cục: gỡ k bộ cuối (theo x), xếp lại bằng run_inc với
+    thứ tự/beta ngẫu nhiên; nhận nếu nhiều bộ hơn, hoặc cùng số bộ mà chiều dài dùng ngắn hơn."""
+    def key(rs):
+        n = len({r[0] for r in rs})
+        L = max((r[2] + r[1].w for r in rs), default=0.0)
+        return (n, -L)
+    best = recs
+    tries = 0
+    while time.time() < end:
+        sets = sorted({r[0] for r in best}, key=lambda s: max(r[2] + r[1].w for r in best if r[0] == s))
+        if not sets:
+            break
+        k = int(rng.integers(1, min(4, len(sets)) + 1))
+        ruined = set(sets[-k:])
+        keep = [r for r in best if r[0] not in ruined]
+        # đánh số lại bộ giữ: 0..m-1 để run_inc tiếp số
+        ids = {s: i for i, s in enumerate(sorted({r[0] for r in keep}))}
+        keep = [(ids[r[0]],) + tuple(r[1:]) for r in keep]
+        pk.beta = float(rng.uniform(0.4, 1.6))
+        new = pk.run_inc(U, "random", end, rng, init=keep)
+        tries += 1
+        if pk.hit_deadline:
+            break
+        if key(new) > key(best):
+            log.append((round(time.time(), 1), k, key(best)[0], key(new)[0], round(-key(new)[1])))
+            best = new
+    pk.beta = 1.0
+    return best, tries
+
+
 def improve_from_layout(pk, lay, deadline, rng):
     """Giống compact.improve nhưng bắt đầu từ Layout có sẵn."""
     lay.compact(deadline=deadline)
@@ -237,7 +279,14 @@ def main():
     pk = IncPacker(inp, 4.0, 0, 800)
     pk.beta = 1.0
     stats = None
-    if mode == "inctight":
+    if mode == "incrr":
+        recs = pk.run_inc(U, "area", end, rng)
+        n0, tg = len({r[0] for r in recs}), time.time() - t0
+        log = []
+        recs, tries = ruin_recreate(pk, recs, end, rng, U, log)
+        stats = {"tries": tries, "accepted": log[:20]}
+        lay = pk.recs_to_layout(recs)
+    elif mode == "inctight":
         pt = solver.Packer(inp, 4.0, 0, 800, tight=True)
         pt.beta = 1.0
         recs, stats = run_inc_tight(pk, pt, U, end, rng)
