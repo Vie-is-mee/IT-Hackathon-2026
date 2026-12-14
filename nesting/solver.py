@@ -431,15 +431,18 @@ def solve(inp, time_limit=100.0, verbose=False, workers=None, t_start=None, rese
                 finished.add(wid)
                 if kind == "error":
                     log.append(f"worker {wid}: {r}")
+        t_loop = time.time()
         for p in procs:
             if p.is_alive():
                 p.terminate()
         for p in procs:
-            p.join(timeout=2)
+            p.join(timeout=max(0.05, hard + 0.5 - time.time()))
+        log.append(f"loop_end={t_loop - t0:.2f}s join_end={time.time() - t0:.2f}s")
         results = list(best_by.values())
         if len(finished) < workers:
             log.append(f"{workers - len(finished)} worker không kịp kết thúc, đã dừng cứng")
     out, rep = select_valid(inp, results, verbose)
+    log.append(f"select_end={time.time() - t0:.2f}s")
     if verbose:
         ns = sorted((r[0] for r in results if r is not None), reverse=True)
         print(f"n={rep['n_strict']} all={ns} t={time.time() - t0:.1f}s {'; '.join(log)}", file=sys.stderr)

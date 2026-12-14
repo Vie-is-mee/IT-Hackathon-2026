@@ -95,3 +95,15 @@ Input ở `runs_tmp/synth/` (ngoài repo): `mixed` (2 chữ nhật, chữ L, tr�
 - [x] Benchmark strict có artifact (E00a, E00c).
 - Điều kiện còn mở: (1) đo overhead/RSS trên máy gần máy chấm; (2) RSS tăng chưa giải thích; (3) chưa tái hiện lời giải B0 sai do raster tròn.
 - Quyết định: **KEEP B0-fixed** làm bản hợp lệ hiện hành (nhánh `dev/p0`), B0 giữ ở tag để rollback. Được phép sang Stage 2 (E01–E03).
+
+### 2026-12-14 · E00d · Mốc dev60 cho B0-fixed (--time 60, 4 worker, commit 874385a; user đồng ý chạy)
+- Run: `results/runs/E00d_B0fixed_dev60_t60_w4/`. 60/60 hợp lệ strict, 0 timeout (harness 120 s).
+  **Tổng n = 940, tổng WA_strict = 160.107.174,9955 mm²** — đây là mốc so sánh cho E01–E03 trên dev60.
+- Thời gian: mean 52,6 s, p95 60,4 s, **max 65,7 s (set_000252) > `--time 60`**; RSS đỉnh max 1.604 MB.
+- Điều tra set_000252: log run ghi `solve` xong ở 61,1 s (mốc dừng cứng 58 s), wall nội bộ 64,3 s. Chạy lại cùng lệnh: 54,4 s
+  (`loop_end 54,20 / join_end 54,21 / select_end 54,28`) → **không tái hiện**. Lúc đo máy chỉ còn ~970 MB RAM trống, Windows
+  "Memory Compression" 828 MB (Chrome chiếm nhiều) → giả thuyết: tiến trình điều phối bị đói CPU/RAM. Chưa chứng minh.
+- Thay đổi nhỏ (không đổi thuật toán): `join` tổng bị chặn bởi `hard + 0,5 s` (trước là 2 s mỗi worker, tối đa 8 s);
+  log `-v` thêm mốc `loop_end/join_end/select_end` để lần sau quy được nguyên nhân. Test 126/126 pass.
+- Hệ quả: với `--time 100` mặc định còn 20 s dự phòng tới 120 s; vượt 5,7 s như trên vẫn an toàn. **Không nâng mặc định lên 110**
+  cho tới khi đo trên máy không bị áp lực RAM. Khi benchmark: đóng Chrome để giảm nhiễu.
