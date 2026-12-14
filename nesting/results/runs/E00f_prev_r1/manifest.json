@@ -1,0 +1,32 @@
+{
+ "run_id": "E00f_prev_r1",
+ "started": "2026-12-14 12:30:50",
+ "solver_dir": "J:\\vi\\AI_Competition\\IT Hackathon\\wt_prev\\nesting",
+ "solver_src_sha256": {
+  "checker.py": "05b265fb5ef6d43d410a53e80bc70d836edc0a2421a334b8734f3d4efc55338f",
+  "compact.py": "3238806a981b95225f53f5bd64e2f863755aaa0bdd0c86e91b25e10db5071462",
+  "exp.py": "b9ce23c48d97d16fd000fb2e22e342ec095d542f207b83d2a418a7f095b78d2e",
+  "render.py": "fe7350070b7a130adfe654f6c34102932228dc991f876dd579ab2658601161bb",
+  "run_batch.py": "6318b85bc0eac4a1a6725df533927efd2960074ea9b086e68796172d2d2dc29d",
+  "solver.py": "a5c2506d146c97a826db12c9387bb5100237afe7fe12e8e8e9086a38a0ad05d0",
+  "validator.py": "7dbd3a098b01bd1c34fbf2f2dc12795b51adc7f44dddeb9bced4f454ea110996"
+ },
+ "inputs": "../data/ITHackathon/train/set_000200.json,../data/ITHackathon/train/set_000250.json,../data/ITHackathon/train/set_000450.json",
+ "n_inputs": 3,
+ "time": 60.0,
+ "workers": 4,
+ "extra": [],
+ "hard_timeout": 120.0,
+ "note": "",
+ "env": {
+  "python": "3.11.8 (tags/v3.11.8:db85d51, Feb  6 2024, 22:03:32) [MSC v.1937 64 bit (AMD64)]",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "cpu": "Intel64 Family 6 Model 140 Stepping 1, GenuineIntel",
+  "logical_cpus": 8,
+  "ram_gb": 7.7,
+  "numpy": "2.4.6",
+  "scipy": "1.17.1",
+  "shapely": "2.2.0",
+  "geos": "3.14.1"
+ }
+}

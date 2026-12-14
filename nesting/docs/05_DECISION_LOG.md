@@ -107,3 +107,59 @@ Input ở `runs_tmp/synth/` (ngoài repo): `mixed` (2 chữ nhật, chữ L, tr�
   log `-v` thêm mốc `loop_end/join_end/select_end` để lần sau quy được nguyên nhân. Test 126/126 pass.
 - Hệ quả: với `--time 100` mặc định còn 20 s dự phòng tới 120 s; vượt 5,7 s như trên vẫn an toàn. **Không nâng mặc định lên 110**
   cho tới khi đo trên máy không bị áp lực RAM. Khi benchmark: đóng Chrome để giảm nhiễu.
+
+### 2026-12-14 · S0-03 · Repo GitHub đã public
+- Clone `kaitokid9569/IT-Hackathon-2026---H-Qu-c-t-` (1 commit `3d9b920`): **trùng khớp B0 từ ZIP** (`diff -r --strip-trailing-cr` rỗng).
+  Git cục bộ vẫn giữ lịch sử P0; chưa push gì lên GitHub.
+
+### 2026-12-14 · E01-profile · cProfile 1 worker, --time 60 (000150, 000250, 000750)
+- Artifact: `results/profile/E01p_*.prof`. Tỉ lệ thời gian cộng dồn:
+
+| | 000150 | 000250 | 000750 |
+|---|---|---|---|
+| `Packer._eval_window` (FFT tìm vị trí) | 39,5 / 48,4 s (82%) | 24,4 / 55,9 s (44%) | 23,4 / 33,1 s (71%) |
+| ↳ `irfft2` | 19,4 s | 12,1 s | 12,3 s |
+| ↳ xử lý mảng tự thân (`ok`, score, argmin) | 15,0 s | 9,1 s | 8,1 s |
+| `compact._slide` (shapely distance) | 4,8 s | **26,6 s** | 4,7 s |
+| số lượt greedy `run` | 6 | 4 | 6 |
+
+- Kết luận: (1) mỗi lượt greedy 4–7 s ⇒ đa khởi tạo chỉ ~4–6 cấu hình/worker; (2) gần nửa chi phí FFT là xử lý mảng sau FFT
+  (có thể cắt vùng hợp lệ trước khi tính) — hướng tăng tốc không đổi kết quả; (3) compaction có ca chiếm một nửa thời gian.
+
+### 2026-12-14 · E01a · Ép res = 3 mọi lượt (legacy20, 60 s, 4 worker) — **REJECT**
+- Run `E01a_res3_legacy20_t60_w4`: 20/20 hợp lệ; tổng n 323 (E00c: 341), ΔWA_strict +4.033.776,52; thắng/hòa/thua 0/16/4
+  (000250 −12, 000600 −3, 000400 −2, 000450 −1). Lưới mịn làm mỗi lượt chậm hơn ⇒ ít lượt/ít thời gian compaction trong 60 s.
+- Ghi chú: res 3 vẫn còn trong hỗn hợp ngẫu nhiên của B0 (1/3 số lượt). Không ép.
+
+### 2026-12-14 · E02a · Thêm 4 góc đều (extra = 4) — **REJECT**, làm lộ lỗi P0-04
+- Run `E02a_extra4_legacy20_t60_w4`: tổng n 308; ΔWA_strict +9.797.774,27; 0/13/7 (000950 **−20 → n = 0**, 000600 −7, 000450 −2, …).
+- 000950: log "4 worker không kịp kết thúc" — không worker nào gửi checkpoint trước mốc dừng cứng ⇒ lời giải rỗng (vẫn hợp lệ).
+- Kết luận: thêm góc đều đặn tăng chi phí tuyến tính mà không bù được ở 60 s. Nếu thử góc lại thì phải là góc có chọn lọc + coarse-to-fine.
+
+### 2026-12-14 · P0-04 · Deadline trong vòng quét + checkpoint mỗi lượt greedy
+- Nguyên nhân E02a/000950: `Packer.run` chỉ kiểm giờ giữa các mảnh; một `find(full=True)` × nhiều góc dài vài giây; checkpoint chỉ gửi
+  sau khi kết thúc cả pha greedy.
+- Sửa: `_eval_window` kiểm deadline trước mỗi góc; `run` dừng ngay khi quét dở (không đặt, không gỡ bộ do quét dở); worker gửi
+  `ckpt` mỗi khi greedy có lời giải tốt hơn. Test mới `test_cli_slow_config_still_returns_sets` (extra = 12, 20 s).
+- Test CLI nâng ngân sách 12/15 s → 20 s: trên laptop đang thiếu RAM, spawn + import có thể ăn 5–8 s nên 12 s làm test chập chờn
+  (chạy tay vẫn n = 38 / 10 s). Giới hạn đã biết: ngân sách < ~15 s trên máy tải nặng có thể ra n nhỏ.
+- 127/127 test pass. Hồi quy legacy20: xem E00e.
+
+### 2026-12-14 · E00e/E00f · Hồi quy sau P0-04 — **KEEP (an toàn), hiệu ứng lên n: NEED MORE EVIDENCE**
+- E00e legacy20 (142db55): 20/20 hợp lệ, tổng n **338** (E00c 341, B0 339), WA_strict 53.456.847,86; wall mean 55,3 / max 58,5 s; RSS max 1.112 MB.
+  Khác E00c: 000200 −1, 000250 −1, 000450 −1.
+- E00f: lặp 3 ca đó, 2 lần mỗi bản (bản trước `52ec22f` vs bản sau `142db55`):
+
+| ca | trước r1 | sau r1 | trước r2 | sau r2 | E00c (trước) |
+|---|---|---|---|---|---|
+| 000200 | 17 | 17 | 17 | 18 | 18 |
+| 000250 | 31 | 31 | 31 | 28 | 32 |
+| 000450 | 24 | 24 | 23 | 23 (wall **62,1 s**) | 25 |
+
+- Đọc kết quả: chính bản trước cũng tụt 1 bộ so với E00c trên cả 3 ca và chạy sát mốc 58 s ở mọi ca (E00c: 41–57 s) ⇒ **máy đang
+  chậm hơn lúc đo E00c**. Ngay sau khi chạy: CPU tổng 53% khi solver không chạy, Chrome ~1,5 GB, RAM trống 1,6 GB. Nhiễu môi trường
+  (±1…4 bộ, 000250 dao động 28–32) lớn hơn hiệu ứng cần đo ⇒ không kết luận P0-04 làm giảm n.
+- Giữ P0-04 vì nó sửa một lỗi an toàn đã tái hiện (n = 0 ở E02a). Lần vượt 62,1 s nằm trong dự phòng của `--time 100` mặc định.
+- **Bài học quy trình:** trên laptop này, so sánh ±1 bộ bằng 1 lần chạy là vô nghĩa. Từ giờ: (a) chạy benchmark khi đã đóng
+  Chrome/ứng dụng nặng; (b) ≥ 3 lần lặp cho các ca có chênh lệch; (c) ưu tiên thay đổi **bảo toàn kết quả** (tăng tốc cho ra đúng
+  cùng bố cục khi chạy tất định `exp.py`) vì đo được mà không cần thống kê.

@@ -1,0 +1,12 @@
+{
+ "run_id": "E00f_cur_r1",
+ "cases": 3,
+ "invalid": 0,
+ "timeouts": 0,
+ "total_n_strict": 72,
+ "total_WA_strict": 8298178.3580250135,
+ "wall_max": 58.53099999999904,
+ "wall_mean": 58.197999999999716,
+ "wall_p95": 58.53099999999904,
+ "peak_rss_mb_max": 780.5390625
+}
