@@ -323,10 +323,10 @@ class Packer:
         M = 600.0
         lo = (x0 - M - 2, y0 - 2, x1 + 2, y1 + 2) if axis == 0 else (x0 - 2, y0 - M - 2, x1 + 2, y1 + 2)
         cand = []
-        if boxes:
-            B = np.asarray(boxes)
+        if len(boxes):  # boxes: mảng (n, 4), geoms: mảng object (n,) — giữ sẵn, không dựng lại mỗi lần (tránh O(n²))
+            B = boxes
             m = (B[:, 0] <= lo[2]) & (B[:, 2] >= lo[0]) & (B[:, 1] <= lo[3]) & (B[:, 3] >= lo[1])
-            cand = np.asarray(geoms, dtype=object)[m]
+            cand = geoms[m]
         total, step = 0.0, 1.0
         limit = min(M, ox if axis == 0 else oy)
         best = None
@@ -373,15 +373,28 @@ class Packer:
 
         dropped = set()
         placed = {}  # s -> list of (ori, ox, oy, stamp, idx)
-        geoms, boxes, alive = [], [], []
+        cap = 1024
+        G = np.empty(cap, dtype=object)  # hình chính xác đã đặt
+        B = np.empty((cap, 4))           # bbox tương ứng
+        nb = 0
         frontier = P
         s_start = 0
+
+        def push(g_):
+            nonlocal G, B, nb, cap
+            if nb == cap:
+                cap *= 2
+                G2, B2 = np.empty(cap, dtype=object), np.empty((cap, 4))
+                G2[:nb], B2[:nb] = G[:nb], B[:nb]
+                G, B = G2, B2
+            G[nb] = g_
+            B[nb] = g_.bounds
+            nb += 1
+
         for (s0_, o_, x_, y_, st_, g_) in (init or []):
             grid[st_[0]:st_[1], st_[2]:st_[3]] += st_[4]
-            placed.setdefault(s0_, []).append((o_, x_, y_, st_, len(geoms)))
-            geoms.append(g_)
-            boxes.append(g_.bounds)
-            alive.append(True)
+            placed.setdefault(s0_, []).append((o_, x_, y_, st_, nb))
+            push(g_)
             frontier = max(frontier, st_[3])
             s_start = max(s_start, s0_ + 1)
         for (s, ti) in items_by_group():
@@ -398,31 +411,30 @@ class Packer:
                 break
             if best is None:
                 dropped.add(s)
+                alive = np.ones(nb, bool)
                 for (_, _, _, (r0, r1, c0, c1, cov), idx) in placed.pop(s, []):
                     grid[r0:r1, c0:c1] -= cov
                     alive[idx] = False
-                geoms = [g for g, a in zip(geoms, alive) if a]
-                boxes = [b for b, a in zip(boxes, alive) if a]
-                # chỉ số trong placed phải khớp lại sau khi lọc
+                # gỡ khỏi mảng và đánh lại chỉ số trong placed
                 remap = np.cumsum(alive) - 1
-                alive = [True] * len(geoms)
+                k_ = int(alive.sum())
+                G[:k_], B[:k_] = G[:nb][alive], B[:nb][alive]
+                nb = k_
                 placed = {k: [(o, x, y, st, int(remap[i])) for (o, x, y, st, i) in v] for k, v in placed.items()}
                 stop = True
                 continue
             _, ori, cx, cy = best
             ox, oy, g = cx * self.res, cy * self.res, None
             for axis in (0, 1, 0):
-                ox, oy, g = self._slide_exact(ori, ox, oy, axis, geoms, boxes)
+                ox, oy, g = self._slide_exact(ori, ox, oy, axis, G[:nb], B[:nb])
             stamp = self._cover_exact(g)
             r0, r1, c0, c1, cov = stamp
             grid[r0:r1, c0:c1] += cov
-            placed.setdefault(s, []).append((ori, ox, oy, stamp, len(geoms)))
-            geoms.append(g)
-            boxes.append(g.bounds)
-            alive.append(True)
+            placed.setdefault(s, []).append((ori, ox, oy, stamp, nb))
+            push(g)
             frontier = max(frontier, c1)
         need = sum(t["qty"] for t in self.types)
-        self.last_recs = [(s, o, x, y, st, geoms[i]) for s, v in placed.items() if len(v) == need for (o, x, y, st, i) in v]
+        self.last_recs = [(s, o, x, y, st, G[i]) for s, v in placed.items() if len(v) == need for (o, x, y, st, i) in v]
         return {s: [(o, x, y) for (o, x, y, _, _) in v] for s, v in placed.items() if len(v) == need}
 
     def to_output_mm(self, full_mm):

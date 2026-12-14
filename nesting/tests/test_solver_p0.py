@@ -25,13 +25,19 @@ MIXED = {"L": 6000, "W": 1500, "pieces": [
 TINY = {"L": 6000, "W": 1500, "pieces": [{"id": "c", "quantity": 40, "radius": 1}]}  # cận trên ~ 70 nghìn bộ
 
 
-def run_cli(tmp_path, inp, budget, workers=2, env_extra=None):
+TINY_POLY = {"L": 6000, "W": 1500, "pieces": [  # đa giác nhỏ, số lượng lớn: đi đúng đường run_inc (không phải tròn)
+    {"id": "s", "quantity": 30, "vertices": [[0, 0], [6, 0], [6, 4], [0, 4]]},
+    {"id": "t", "quantity": 10, "vertices": [[0, 0], [8, 0], [0, 5]]},
+]}
+
+
+def run_cli(tmp_path, inp, budget, workers=2, env_extra=None, override=None):
     ip, op = tmp_path / "in.json", tmp_path / "out.json"
     ip.write_text(json.dumps(inp))
     env = dict(os.environ, **(env_extra or {}))
     t = time.monotonic()
     r = subprocess.run([sys.executable, "solver.py", str(ip), str(op), "--time", str(budget),
-                        "--workers", str(workers), "-v"], cwd=NEST, env=env, capture_output=True, text=True,
+                        "--workers", str(workers), "-v"] + (["--override", override] if override else []), cwd=NEST, env=env, capture_output=True, text=True,
                        encoding="utf-8", timeout=budget + 60)
     wall = time.monotonic() - t
     assert r.returncode == 0, r.stderr[-2000:]
@@ -122,4 +128,15 @@ def test_cli_slow_config_still_returns_sets(tmp_path):
     assert r.returncode == 0
     rep = check(inp, load_json_strict(op.read_text(encoding="utf-8")))
     assert rep["valid"] and rep["n_strict"] >= 1, r.stderr[-500:]
+    assert wall < 20 + 2.0, wall
+
+
+@pytest.mark.slow
+def test_cli_inc_rr_many_small_pieces_bounded(tmp_path):
+    """Đường inc+rr với nhiều mảnh nhỏ phải hợp lệ, có bộ và đúng giờ. Lưu ý: lỗi O(n²) cũ của run_inc (dựng lại mảng bbox
+    mỗi lần trượt; synth tiny @100 s: n = 0, wall ngoài 113 s) chỉ lộ sau ~60 s nên test 20 s này KHÔNG tái hiện được nó —
+    đã kiểm thủ công (sau sửa: n = 280, wall 99 s), xem docs/05 E12."""
+    out, wall, err = run_cli(tmp_path, TINY_POLY, 20, override='{"inc": true, "rr": true}')
+    rep = check(TINY_POLY, out)
+    assert rep["valid"] and rep["n_strict"] >= 1, (rep["n_strict"], err[-500:])
     assert wall < 20 + 2.0, wall
