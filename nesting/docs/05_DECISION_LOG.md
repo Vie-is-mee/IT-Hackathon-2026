@@ -349,3 +349,23 @@ Input ở `runs_tmp/synth/` (ngoài repo): `mixed` (2 chữ nhật, chữ L, tr�
   (6.295 / 6.354 / 6.092 mm) ⇒ 50–80 s cuối không mua thêm bộ. Hướng tiếp: (a) tăng mật độ mỗi bước (E16: góc xoay,
   tham số mẫu), (b) dừng sớm khi vô vọng (tiêu chí phụ thời gian chạy).
 - **E15 (Kaggle khiemvn, 3 kernel × 20 ca dev2, A = C1 mặc định vs B = sparrow, @100 s, AB/BA):** đang chạy từ 23:59.
+
+### 2026-12-15 · E14 · dev2 (60), `inc` vs `inc + rr`, Kaggle CPU @100 s, AB/BA — rr đóng góp nhỏ
+- n 1.018 → 1.019 (+1; 1 thắng / 0 thua / 59 hòa; p = 1); 60/60 hợp lệ; wall max 97,7 / 98,1 s.
+- Khớp E12 (+2/60): phần tăng của C1 gần như hoàn toàn từ `inc`. Giữ `rr` (không hại, đôi khi +1), nhưng không đầu tư thêm
+  vào hướng tinh chỉnh R&R raster — xem E15/E16 (sparrow) cho hướng chính.
+
+### 2026-12-15 · E16 · biến thể góc xoay cho sparrow (cục bộ; n = n_đạt + 1 cố định, 40 s, đo chiều dài strip; 4 ca dev2 × 2 seed)
+| ca (n) | free | ortho4 | mrr4 | mix8 | deg45 (1 seed) | deg180 (1 seed) |
+|---|---|---|---|---|---|---|
+| 266 (18) | 6.314 | 6.153 | 6.185 | **6.121** | 6.306 | 6.567 |
+| 590 (15) | 6.453 | 6.330 | **6.251** | 6.284 | 6.380 | 6.563 |
+| 923 (32) | 6.161 | 5.879 | **5.822** | 5.897 | 6.071 | 6.021 |
+| 040 (8)  | 6.594 | 6.490 | 6.462 | **6.443** | 6.586 | 6.472 |
+- Giới hạn góc thắng xoay tự do ở **mọi** ca/seed (ortho4 8/8; mrr4, mix8 cũng vậy), ngắn hơn 1,4–5,5%. Nhiễu seed ~0,4–1%.
+  Giải thích: 56% mảnh train đã nằm theo trục (hộp bao trục ≤ 1,01 × hộp bao nhỏ nhất); xoay liên tục làm loãng lấy mẫu.
+- mrr4 vs ortho4: −0,5% trung bình, 3/4 ca — trong nhiễu ⇒ bằng chứng yếu; chọn mrr4 vì có cơ sở hình học (căn hộp bao
+  nhỏ nhất, trùng ortho4 với mảnh đã nằm theo trục). Engine: tham số `sp_orient` (mặc định `mrr4`).
+- Ladder cục bộ 923 với mrr4: **33 bộ** (C1 30, sparrow-free 31).
+- E17 (Kaggle nguyenminhtric, 2 × 30 ca dev2): sparrow-free vs sparrow-mrr4 — đẩy 00:37.
+- Rủi ro overfit: chọn trên 4 ca dev2 ⇒ phải xác nhận trên holdout2.
