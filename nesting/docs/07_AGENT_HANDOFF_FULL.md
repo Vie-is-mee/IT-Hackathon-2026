@@ -164,6 +164,9 @@ Biến thể trong `sparrow_params.py`:
 | E15 | khiemvn `nest-e15-sparrow-dev2-p1/p2/p3` | dev2 3 × 20 ca: C1 vs sparrow-free | 14/12 23:59 | **XONG, đã gộp + ghi log** | `E15_A_c1_dev2_t100`, `E15_B_sparrow_dev2_t100` |
 | E16 / E16b | cục bộ | biến thể góc + `o4x2`/`o4x4` | 15/12 | **XONG, đã ghi log** | `results/exp/E16_sparrow_params.jsonl` |
 | E17 | nguyenminhtric `nest-e17-orient-dev2-h1/h2` | dev2 2 × 30 ca: sparrow-free vs sparrow-mrr4 | 15/12 00:37 | **XONG, đã gộp + ghi log** | `E17_A_spfree_dev2_t100`, `E17_B_spmrr4_dev2_t100` |
+| E18b / E18c | khiemvn / nguyenminhtric `nest-e18{b,c}-sweep-p1..3` | 12 ca sát nút dev2 × 15 biến thể @ 60 s | 16/12 00:54 | **XONG, đã ghi log** | `results/exp/E18b_sweep.jsonl`, `E18c_sweep.jsonl` |
+| E19a | khiemvn `nest-e19a-geom-dev2-p1/p2/p3` | dev2 3 × 20 ca @ 100 s AB/BA: E17_B base vs `v2_geom` (`wall_reclaim + sep=1.005 + conc=(0.01,0.01)`) | 16/12 01:41 | RUNNING, dự kiến xong ~02:55 | `E19a_A_e17base_dev2_t100`, `E19a_B_v2geom_dev2_t100` |
+| E19b | nguyenminhtric `nest-e19b-tuned-dev2-p1/p2/p3` | dev2 3 × 20 ca @ 100 s AB/BA: `v2_geom` vs `v2_tuned` (`+ 65/35 + iter_lim=120 + strike_lim=2`) | 16/12 01:41 | RUNNING, dự kiến xong ~02:55 | `E19b_A_v2geom_dev2_t100`, `E19b_B_v2tuned_dev2_t100` |
 
 ## 7. Việc tiếp theo (theo thứ tự ưu tiên)
 
