@@ -1,17 +1,17 @@
-"""Engine sparrow (E15–E18): knapsack (số bộ tối đa trên tấm L x W) quy về chuỗi bài toán quyết định strip packing,
+"""Engine sparrow (E15–E19): knapsack (số bộ tối đa trên tấm L x W) quy về chuỗi bài toán quyết định strip packing,
 mỗi bài giải bằng sparrow (Gardeyn, Vanden Berghe, Wauters 2025, arXiv 2509.13329; MIT) qua gói Python spyrrow (MIT),
 lõi va chạm jagua-rs (MPL-2.0, dùng nguyên dạng).
 
-Thiết kế leo thang an toàn (bracketed escalation):
-  - Khởi đầu thăm dò n_start = start_frac * UB với ngân sách giới hạn (không đốt hết giờ nếu mật độ tối đa < start_frac);
-    nếu không đạt, lùi dần theo ước lượng wmin (hoặc chia đôi) cho tới khi tìm được nghiệm hợp lệ đầu tiên lo >= 1.
-  - Bước nhảy thích nghi n_jump = floor(lo * L / w) được giới hạn thời gian thăm dò khi n_jump > lo + 1;
-    nếu nhảy quá đà (overshoot), thu hẹp khung (lo, jump_ceiling) về trung điểm/ước lượng cho tới sát biên lo + 1,
-    không bao giờ mất các giá trị n trung gian.
-  - Ở đúng biên lo + 1: cấp toàn bộ ngân sách còn lại; tùy chọn lộ trình 2 pha (coarse-to-exact / warm-start mrr4 -> free).
-  - Kiểm biên an toàn: hình tròn ngoại tiếp 64 cạnh (nếu r sát W/2 khiến đa giác ngoại tiếp > W thì nhường đường C1 ngay
-    trong 1 ms); mảnh đa giác không lọt ở mọi góc mrr4 tự động mở sang xoay tự do; build_output dịch cứng vi sai biên
-    f32 rồi luôn kiểm bằng validator.check (strict) trước khi nhận.
+Đóng góp thuật toán của đội trên lõi sparrow:
+  1. Thu hồi đệm mép vải (wall-padding reclamation): jagua-rs nới khoảng cách `sep` cả với 4 mép biên (gây lãng phí
+     2*sep theo cả W và L dù đề cho phép mảnh chạm mép vải). Ta chạy strip cao H_eff = W + 2*sep - 0,004 mm, kiểm độ
+     rộng thật real_span <= L x W rồi tịnh tiến cứng toàn bộ bố cục vào [0, L] x [0, W] và kiểm strict validator.
+  2. Chọn góc MRR4 có kiểm tra tính lọt biên (mảnh chỉ lọt góc chéo tự mở sang xoay tự do); căn tâm đa giác ở float64
+     trước khi nạp vào jagua-rs (f32) để chống mất chính xác khi tọa độ gốc lệch ±1e6 mm.
+  3. Leo thang có khung (bracketed escalation): thăm dò n_start có giới hạn thời gian + lùi tự động khi mật độ thấp;
+     chặn overshoot khi bước nhảy > lo + 1 bằng thu hẹp khung / nhị phân O(log); cấp trọn ngân sách ở đúng biên lo + 1.
+  4. Kiểm biên an toàn: hình tròn ngoại tiếp 64 cạnh (nếu vượt khổ W thì nhường ngay cho C1); mọi lời giải đều qua
+     validator.check (strict) trước khi nhận.
 """
 import math
 import multiprocessing as mp
@@ -33,7 +33,6 @@ def item_shape(p, k=CIRCLE_SIDES):
     vs = [tuple(map(float, v)) for v in p["vertices"]]
     # Đưa đa giác về tâm (0, 0) bằng float64 trước khi nạp vào jagua-rs (f32):
     # tránh mất chính xác f32 (~0,125 mm) nếu đầu vào có tọa độ gốc lệch ±1e6 mm.
-    # Phép xoay+dời trên hình đã tịnh tiến về tâm vẫn là phép biến đổi cứng chính xác của đa giác gốc.
     cx = sum(x for x, _ in vs) / len(vs)
     cy = sum(y for _, y in vs) / len(vs)
     return [(x - cx, y - cy) for x, y in vs], False
@@ -63,8 +62,7 @@ def _angle_fits(verts, deg, L, W):
 
 def orientations(p, mode, L=None, W=None):
     """E16/E18: tập góc cho sparrow. free = xoay tự do (None); ortho4 = 4 góc vuông; mrr4 = 4 góc vuông quanh góc hộp bao
-    nhỏ nhất (trùng ortho4 với mảnh đã nằm theo trục); mix8 = ortho4 ∪ mrr4. Tròn: không cần xoay.
-    Nếu truyền L, W mà không có góc nào trong tập góc rời rạc đặt vừa tấm L x W => tự mở sang xoay tự do (None)."""
+    nhỏ nhất; mix8 = ortho4 ∪ mrr4. Nếu không có góc nào trong tập rời rạc đặt vừa tấm L x W => tự mở sang xoay tự do."""
     if mode == "free":
         return None
     if p.get("circle") or "radius" in p:
@@ -83,37 +81,132 @@ def orientations(p, mode, L=None, W=None):
     return angs
 
 
-def _has_oversized_circle(inp):
-    """Kiểm tra nhanh nếu có hình tròn lớn tới mức đa giác ngoại tiếp 64 cạnh vượt khổ W (vd r=750 trên W=1500)."""
+def _has_oversized_circle(inp, sep=1.02, wall_reclaim=True):
+    """Kiểm tra nhanh nếu có hình tròn lớn tới mức đa giác ngoại tiếp 64 cạnh vượt chiều cao hữu ích trong jagua-rs."""
     L, W = float(inp["L"]), float(inp["W"])
+    usable_w = (W - 0.004) if wall_reclaim else (W - 2.0 * sep - 0.004)
+    usable_l = (L - 0.004) if wall_reclaim else (L - 2.0 * sep - 0.004)
     for p in inp["pieces"]:
         if p.get("circle") or "radius" in p:
             diam_circ = 2.0 * (float(p["radius"]) / math.cos(math.pi / CIRCLE_SIDES) + 1e-6)
-            if diam_circ > W - 1e-4 or diam_circ > L - 1e-4:
+            if diam_circ > usable_w or diam_circ > usable_l:
                 return True
     return False
 
 
-def _make_inst(inp, n, orient):
+def _effective_strip_height(W, sep, wall_reclaim):
+    """jagua-rs tự chừa `sep` ở cả mép dưới và mép trên => cấp W + 2*sep - 0,004 để mảnh thật dùng trọn khổ W."""
+    if wall_reclaim and sep > 0.004:
+        return W + 2.0 * sep - 0.004
+    return W
+
+
+def _make_inst(inp, n, orient, sep=1.02, wall_reclaim=True):
     import spyrrow
     L, W = float(inp["L"]), float(inp["W"])
+    H_eff = _effective_strip_height(W, sep, wall_reclaim)
+    usable_w = W - 0.004 if wall_reclaim else W - 2.0 * sep
     items = [
         spyrrow.Item(
             p["id"],
             item_shape(p)[0],
             demand=n * int(p["quantity"]),
-            allowed_orientations=orientations(p, orient, L=L, W=W),
+            allowed_orientations=orientations(p, orient, L=L, W=usable_w),
         )
         for p in inp["pieces"]
     ]
-    return spyrrow.StripPackingInstance("x", strip_height=W, items=items)
+    return spyrrow.StripPackingInstance("x", strip_height=H_eff, items=items)
 
 
-def _run_with_pump(inst, cfg, n, L, q, init_sol=None):
+def _real_span(placed_items, meta_local):
+    """Tính nhanh (span_x, span_y) thực tế của đa giác/hình tròn gốc (loại bỏ đệm 2*sep của jagua-rs)."""
+    min_x = min_y = float("inf")
+    max_x = max_y = float("-inf")
+    for pi in placed_items:
+        shp, circ, r = meta_local[pi.id]
+        tx, ty = pi.translation
+        if circ:
+            if tx - r < min_x: min_x = tx - r
+            if tx + r > max_x: max_x = tx + r
+            if ty - r < min_y: min_y = ty - r
+            if ty + r > max_y: max_y = ty + r
+        else:
+            a = math.radians(pi.rotation)
+            c, s = math.cos(a), math.sin(a)
+            for x, y in shp:
+                vx = c * x - s * y + tx
+                vy = s * x + c * y + ty
+                if vx < min_x: min_x = vx
+                if vx > max_x: max_x = vx
+                if vy < min_y: min_y = vy
+                if vy > max_y: max_y = vy
+    return max_x - min_x, max_y - min_y
+
+
+def _make_cfg(secs, workers, sep, seed, cfg_extra, expl_frac=None, early_termination=False):
+    import spyrrow
+    secs_i = max(1, int(secs))
+    if expl_frac is not None and secs_i >= 2:
+        e = max(1, min(secs_i - 1, int(round(secs_i * expl_frac))))
+        c = max(1, secs_i - e)
+        return spyrrow.StripPackingConfig(
+            early_termination=early_termination,
+            total_computation_time=None,
+            exploration_time=e,
+            compression_time=c,
+            num_workers=workers,
+            seed=seed,
+            min_items_separation=sep,
+            **cfg_extra,
+        )
+    return spyrrow.StripPackingConfig(
+        early_termination=early_termination,
+        total_computation_time=secs_i,
+        num_workers=workers,
+        seed=seed,
+        min_items_separation=sep,
+        **cfg_extra,
+    )
+
+
+def _run_with_pump(inst, cfg, n, L, W, sep, wall_reclaim, meta_local, q, init_sol=None):
     import spyrrow
     pq = spyrrow.ProgressQueue()
     done = threading.Event()
-    state = {"sent_feas": False}
+    check_thresh = L + (2.0 * sep + 4.0 if wall_reclaim else 0.0)
+
+    def _eval_and_emit(sol, wbest, wfeas, last_feas_t):
+        if wall_reclaim:
+            if sol.width <= check_thresh:
+                sx, sy = _real_span(sol.placed_items, meta_local)
+                if sx <= L + 1e-6 and sy <= W + 1e-6:
+                    now = time.time()
+                    if sx < wfeas - 1e-4 or now - last_feas_t >= 0.5:
+                        wfeas = min(wfeas, sx)
+                        last_feas_t = now
+                        q.put(("feas", n, sx, [(pi.id, pi.rotation, pi.translation) for pi in sol.placed_items]))
+                    return wbest, wfeas, last_feas_t, True
+                if sx < wbest - 0.5:
+                    wbest = sx
+                    q.put(("prog", n, sx, None))
+                return wbest, wfeas, last_feas_t, False
+            est_w = max(0.0, sol.width - 2.0 * sep)
+            if est_w < wbest - 0.5:
+                wbest = est_w
+                q.put(("prog", n, est_w, None))
+            return wbest, wfeas, last_feas_t, False
+        # Đường không wall_reclaim (để đối chứng A/B chuẩn E17)
+        if sol.width <= L:
+            now = time.time()
+            if sol.width < wfeas - 1e-4 or now - last_feas_t >= 0.5:
+                wfeas = min(wfeas, sol.width)
+                last_feas_t = now
+                q.put(("feas", n, sol.width, [(pi.id, pi.rotation, pi.translation) for pi in sol.placed_items]))
+            return wbest, wfeas, last_feas_t, True
+        if sol.width < wbest - 0.5:
+            wbest = sol.width
+            q.put(("prog", n, sol.width, None))
+        return wbest, wfeas, last_feas_t, False
 
     def pump():
         wbest = float("inf")
@@ -124,17 +217,7 @@ def _run_with_pump(inst, cfg, n, L, q, init_sol=None):
                 name = repr(rt).split(".")[-1]
                 if not any(name.endswith(f) for f in FEAS):
                     continue
-                if sol.width <= L:
-                    now = time.time()
-                    # Không thoát pump() ngay sau lần feas đầu: nếu cha loại do sai số biên hiếm, lần sau vẫn được gửi.
-                    if sol.width < wfeas - 1e-4 or now - last_feas_t >= 0.5:
-                        wfeas = min(wfeas, sol.width)
-                        last_feas_t = now
-                        state["sent_feas"] = True
-                        q.put(("feas", n, sol.width, [(pi.id, pi.rotation, pi.translation) for pi in sol.placed_items]))
-                elif sol.width < wbest - 0.5:
-                    wbest = sol.width
-                    q.put(("prog", n, sol.width, None))
+                wbest, wfeas, last_feas_t, _ = _eval_and_emit(sol, wbest, wfeas, last_feas_t)
             time.sleep(0.05)
 
     th = threading.Thread(target=pump, daemon=True)
@@ -144,20 +227,32 @@ def _run_with_pump(inst, cfg, n, L, q, init_sol=None):
     finally:
         done.set()
         th.join(1)
+    # Phát kết quả cuối (luôn kiểm span thật khi bật wall_reclaim)
+    if wall_reclaim:
+        sx, sy = _real_span(sol.placed_items, meta_local)
+        if sx <= L + 1e-6 and sy <= W + 1e-6:
+            q.put(("feas", n, sx, [(pi.id, pi.rotation, pi.translation) for pi in sol.placed_items]))
+        else:
+            q.put(("prog", n, sx, None))
+        return sol, sx
     if sol.width <= L:
         q.put(("feas", n, sol.width, [(pi.id, pi.rotation, pi.translation) for pi in sol.placed_items]))
     else:
         q.put(("prog", n, sol.width, None))
-    return sol
+    return sol, sol.width
 
 
 def _child(inp, n, secs, workers, sep, seed, q, orient="mrr4", opts=None):
     import spyrrow
     opts = opts or {}
-    L = float(inp["L"])
+    L, W = float(inp["L"]), float(inp["W"])
     t0 = time.time()
+    wall_reclaim = bool(opts.get("wall_reclaim", True))
     conc = opts.get("conc")
     poly_simpl = opts.get("poly_simpl", 0.001)
+    expl_frac = opts.get("expl_frac")
+    iter_lim = opts.get("iter_no_imprv_limit")
+    strike_lim = opts.get("strike_limit")
     ws_free = bool(opts.get("ws_free", False)) and orient != "free" and secs >= 12.0
     ws_frac = float(opts.get("ws_frac", 0.65))
     ws_exact = bool(opts.get("ws_exact", False))
@@ -168,95 +263,57 @@ def _child(inp, n, secs, workers, sep, seed, q, orient="mrr4", opts=None):
         cfg_extra["narrow_concavity_cutoff"] = tuple(conc)
     if poly_simpl != 0.001:
         cfg_extra["poly_simpl_tolerance"] = poly_simpl
+    if iter_lim is not None:
+        cfg_extra["iter_no_imprv_limit"] = int(iter_lim)
+    if strike_lim is not None:
+        cfg_extra["strike_limit"] = int(strike_lim)
+
+    meta_local = {
+        p["id"]: (*item_shape(p), float(p.get("radius") or 0.0))
+        for p in inp["pieces"]
+    }
 
     try:
-        inst1 = _make_inst(inp, n, orient)
+        inst1 = _make_inst(inp, n, orient, sep=sep, wall_reclaim=wall_reclaim)
         if not ws_free:
-            cfg1 = spyrrow.StripPackingConfig(
-                early_termination=False,
-                total_computation_time=max(1, int(secs)),
-                num_workers=workers,
-                seed=seed,
-                min_items_separation=sep,
-                **cfg_extra,
-            )
-            sol = _run_with_pump(inst1, cfg1, n, L, q)
-            q.put(("end", n, sol.width, None))
+            cfg1 = _make_cfg(secs, workers, sep, seed, cfg_extra, expl_frac=expl_frac, early_termination=False)
+            _, eff_w = _run_with_pump(inst1, cfg1, n, L, W, sep, wall_reclaim, meta_local, q)
+            q.put(("end", n, eff_w, None))
             return
 
-        # Lộ trình 2 pha trên bước biên: Pha 1 (orient, vd mrr4) -> Pha 2 warm-start sang free (xoay tự do liên tục)
+        # Lộ trình 2 pha tùy chọn (tắt theo mặc định sau kết quả E18b/E18c)
         t1 = max(2, int(round(secs * ws_frac)))
         sep1 = float(opts.get("ws_sep1", sep))
-        cfg1 = spyrrow.StripPackingConfig(
-            early_termination=ws_et,
-            total_computation_time=t1,
-            num_workers=workers,
-            seed=seed,
-            min_items_separation=sep1,
-            **cfg_extra,
-        )
-        sol1 = _run_with_pump(inst1, cfg1, n, L, q)
-        if sol1.width <= L:
-            q.put(("end", n, sol1.width, None))
+        inst1 = _make_inst(inp, n, orient, sep=sep1, wall_reclaim=wall_reclaim)
+        cfg1 = _make_cfg(t1, workers, sep1, seed, cfg_extra, expl_frac=expl_frac, early_termination=ws_et)
+        sol1, eff_w1 = _run_with_pump(inst1, cfg1, n, L, W, sep1, wall_reclaim, meta_local, q)
+        if eff_w1 <= L:
+            q.put(("end", n, eff_w1, None))
             return
 
         rem2 = int(round(secs - (time.time() - t0)))
         if rem2 < 2:
-            q.put(("end", n, sol1.width, None))
+            q.put(("end", n, eff_w1, None))
             return
 
-        e2 = max(1, int(round(rem2 * float(opts.get("ws_e2_frac", 0.2)))))
-        c2 = max(1, rem2 - e2)
-        inst2 = _make_inst(inp, n, "free")
-
-        sol2 = None
-        if ws_exact:
-            sep2 = float(opts.get("ws_sep2", max(1.003, round(sep1 - 0.002, 4))))
-            try:
-                cfg2 = spyrrow.StripPackingConfig(
-                    early_termination=False, total_computation_time=None,
-                    exploration_time=e2, compression_time=c2,
-                    num_workers=workers, seed=seed + 100,
-                    min_items_separation=sep2,
-                    poly_simpl_tolerance=None, narrow_concavity_cutoff=None,
-                )
-                sol2 = _run_with_pump(inst2, cfg2, n, L, q, init_sol=sol1)
-            except ValueError:
-                sol2 = None
-        else:
-            try:
-                cfg2 = spyrrow.StripPackingConfig(
-                    early_termination=False, total_computation_time=None,
-                    exploration_time=e2, compression_time=c2,
-                    num_workers=workers, seed=seed + 100,
-                    min_items_separation=sep1, **cfg_extra,
-                )
-                sol2 = _run_with_pump(inst2, cfg2, n, L, q, init_sol=sol1)
-            except ValueError:
-                sep2 = float(opts.get("ws_sep2", max(1.003, round(sep1 - 0.002, 4))))
-                try:
-                    cfg2 = spyrrow.StripPackingConfig(
-                        early_termination=False, total_computation_time=None,
-                        exploration_time=e2, compression_time=c2,
-                        num_workers=workers, seed=seed + 100,
-                        min_items_separation=sep2,
-                        poly_simpl_tolerance=None, narrow_concavity_cutoff=None,
-                    )
-                    sol2 = _run_with_pump(inst2, cfg2, n, L, q, init_sol=sol1)
-                except ValueError:
-                    sol2 = None
-
-        if sol2 is None:
-            # Hiếm gặp: warm-start không tương thích -> chạy mới với thời gian còn lại
+        e2_frac = float(opts.get("ws_e2_frac", 0.2))
+        sep2 = float(opts.get("ws_sep2", max(1.003, round(sep1 - 0.002, 4))))
+        inst2 = _make_inst(inp, n, "free", sep=sep2 if ws_exact else sep1, wall_reclaim=wall_reclaim)
+        eff_w2 = eff_w1
+        try:
+            extra2 = dict(poly_simpl_tolerance=None, narrow_concavity_cutoff=None) if ws_exact else cfg_extra
+            cfg2 = _make_cfg(rem2, workers, sep2 if ws_exact else sep1, seed + 100, extra2, expl_frac=e2_frac)
+            _, eff_w2 = _run_with_pump(inst2, cfg2, n, L, W, sep2 if ws_exact else sep1, wall_reclaim, meta_local, q, init_sol=sol1)
+        except ValueError:
             rem3 = max(1, int(round(secs - (time.time() - t0))))
-            cfg3 = spyrrow.StripPackingConfig(
-                early_termination=False, total_computation_time=rem3,
-                num_workers=workers, seed=seed + 200,
-                min_items_separation=sep, **cfg_extra,
-            )
-            sol2 = _run_with_pump(inst2, cfg3, n, L, q)
-
-        q.put(("end", n, min(sol1.width, sol2.width), None))
+            inst2b = _make_inst(inp, n, "free", sep=sep2, wall_reclaim=wall_reclaim)
+            try:
+                cfg2b = _make_cfg(rem3, workers, sep2, seed + 100,
+                                  dict(poly_simpl_tolerance=None, narrow_concavity_cutoff=None), expl_frac=e2_frac)
+                _, eff_w2 = _run_with_pump(inst2b, cfg2b, n, L, W, sep2, wall_reclaim, meta_local, q, init_sol=sol1)
+            except ValueError:
+                pass
+        q.put(("end", n, min(eff_w1, eff_w2), None))
     except Exception as e:
         try:
             q.put(("err", n, f"{type(e).__name__}: {e}", None))
@@ -264,9 +321,11 @@ def _child(inp, n, secs, workers, sep, seed, q, orient="mrr4", opts=None):
             pass
 
 
-def build_output(inp, placed):
-    """Chuyển nghiệm sparrow sang định dạng JSON đề thi. Dịch cứng vi sai biên (< 1 mm) nếu độ rộng tổng nằm gọn trong
-    L x W để triệt sai số f32 sát mép 0 / L / W mà không làm đổi bất kỳ khoảng cách hay phép xoay cứng nào."""
+def build_output(inp, placed, anchor_origin=False):
+    """Chuyển nghiệm sparrow sang định dạng JSON đề thi.
+    - anchor_origin=True (khi bật wall_reclaim): tịnh tiến cứng toàn bộ bố cục để sát gốc (0, 0) (chừa biên vi sai
+      0,0005 mm khi còn dư >= 0,001 mm, hoặc căn giữa nếu sát khít L/W) — bảo toàn 100% khoảng cách và phép xoay cứng.
+    - anchor_origin=False: chỉ dịch vi sai biên f32 (< 1 mm) nếu lấn nhẹ ra ngoài [0, L] x [0, W]."""
     L, W = float(inp["L"]), float(inp["W"])
     meta = {p["id"]: (item_shape(p), p) for p in inp["pieces"]}
     q = {p["id"]: int(p["quantity"]) for p in inp["pieces"]}
@@ -288,30 +347,34 @@ def build_output(inp, placed):
             c, s = math.cos(a), math.sin(a)
             vs = [[c * x - s * y + tx, s * x + c * y + ty] for x, y in shp]
             for vx, vy in vs:
-                if vx < min_x:
-                    min_x = vx
-                if vx > max_x:
-                    max_x = vx
-                if vy < min_y:
-                    min_y = vy
-                if vy > max_y:
-                    max_y = vy
+                if vx < min_x: min_x = vx
+                if vx > max_x: max_x = vx
+                if vy < min_y: min_y = vy
+                if vy > max_y: max_y = vy
             d = {"piece_id": pid, "vertices": vs}
         out.append(dict(d, set_id=k // q[pid] + 1))
 
     if out:
         dx = dy = 0.0
         span_x, span_y = max_x - min_x, max_y - min_y
-        if span_x <= L + 1.5e-6:
-            if min_x < 0.0 and -min_x < 1.0:
-                dx = -min_x if span_x <= L else (L - span_x) / 2.0 - min_x
-            elif max_x > L and (max_x - L) < 1.0:
-                dx = L - max_x if span_x <= L else (L - span_x) / 2.0 - min_x
-        if span_y <= W + 1.5e-6:
-            if min_y < 0.0 and -min_y < 1.0:
-                dy = -min_y if span_y <= W else (W - span_y) / 2.0 - min_y
-            elif max_y > W and (max_y - W) < 1.0:
-                dy = W - max_y if span_y <= W else (W - span_y) / 2.0 - min_y
+        if anchor_origin:
+            if span_x <= L + 1.5e-6:
+                margin_x = 0.0005 if span_x <= L - 0.001 else (L - span_x) / 2.0
+                dx = margin_x - min_x
+            if span_y <= W + 1.5e-6:
+                margin_y = 0.0005 if span_y <= W - 0.001 else (W - span_y) / 2.0
+                dy = margin_y - min_y
+        else:
+            if span_x <= L + 1.5e-6:
+                if min_x < 0.0 and -min_x < 1.0:
+                    dx = -min_x if span_x <= L else (L - span_x) / 2.0 - min_x
+                elif max_x > L and (max_x - L) < 1.0:
+                    dx = L - max_x if span_x <= L else (L - span_x) / 2.0 - min_x
+            if span_y <= W + 1.5e-6:
+                if min_y < 0.0 and -min_y < 1.0:
+                    dy = -min_y if span_y <= W else (W - span_y) / 2.0 - min_y
+                elif max_y > W and (max_y - W) < 1.0:
+                    dy = W - max_y if span_y <= W else (W - span_y) / 2.0 - min_y
         if dx != 0.0 or dy != 0.0:
             for d in out:
                 if "center" in d:
@@ -327,6 +390,7 @@ def _try_n(ctx, inp, spec, n, step_deadline, t0, workers, sep, seed, orient, opt
     secs = step_deadline - time.time()
     if secs < 0.5:
         return "fail", None, None, None
+    wall_reclaim = bool((opts or {}).get("wall_reclaim", True))
     q = ctx.Queue()
     pr = ctx.Process(
         target=_child,
@@ -352,7 +416,7 @@ def _try_n(ctx, inp, spec, n, step_deadline, t0, workers, sep, seed, orient, opt
                 status = "err"
                 break
             if kind == "feas":
-                out = build_output(inp, placed)
+                out = build_output(inp, placed, anchor_origin=wall_reclaim)
                 rep = validator.check(inp, out, spec)
                 trace.append((n, round(time.time() - t0, 1), round(w_or_msg, 1), rep["n_strict"]))
                 if rep["n_strict"] == n:
@@ -378,6 +442,7 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
     max_n = min(ub, MAX_ITEMS // max(1, per_set))
     trace, wmin = [], {}
     opts = dict(opts or {})
+    wall_reclaim = bool(opts.get("wall_reclaim", True))
 
     if ub <= 0:
         if log is not None:
@@ -387,7 +452,7 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
         if log is not None:
             log.update(ub=ub, skipped=f"{max(1, int(start_frac * ub)) * per_set} mảnh > {MAX_ITEMS}")
         return None
-    if _has_oversized_circle(inp):
+    if _has_oversized_circle(inp, sep=sep, wall_reclaim=wall_reclaim):
         if log is not None:
             log.update(ub=ub, skipped="oversized_circle_for_64gon")
         return None
@@ -399,16 +464,14 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
     eff_orient = orient
     attempt_id = 0
 
-    # --- Pha A: tìm nghiệm hợp lệ đầu tiên lo >= 1 (không đốt sạch ngân sách nếu start_frac bất khả thi) ---
+    # --- Pha A: tìm nghiệm hợp lệ đầu tiên lo >= 1 ---
     n = max(1, min(max_n, int(start_frac * ub)))
-    probe_ceiling = None  # nếu n_start thất bại ở probe ngắn, ghi nhớ để không nhảy ngược lên ngay
+    probe_ceiling = None
     probe_wmin = None
 
     while lo == 0 and time.time() < deadline - 2.0:
         rem = deadline - time.time()
-        # Nếu n > 1 chỉ cấp probe ngắn (~15% ngân sách, tối thiểu 8s); nếu n == 1 cấp tới 40% (chừa phần lớn cho C1 nếu fail)
         cap = min(rem, max(8.0, 0.15 * rem)) if n > 1 else min(rem, max(12.0, 0.40 * rem))
-        # Chỉ bật warm-start ở bước biên, không cần ở bước thăm dò khởi đầu
         probe_opts = dict(opts, ws_free=False)
         attempt_id += 1
         st, out, w_ok, err = _try_n(
@@ -422,16 +485,13 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
             if eff_orient != "free":
                 eff_orient = "free"
                 continue
-            # Kể cả xoay tự do cũng không dựng được nghiệm => nhường ngay thời gian còn lại cho C1
             if log is not None:
                 log.update(ub=ub, trace=trace, t=round(time.time() - t0, 1), err=err)
             return None
-        # Probe thất bại (không kịp đạt <= L trong cap): lùi xuống
         probe_ceiling = n if probe_ceiling is None else min(probe_ceiling, n)
         if n in wmin:
             probe_wmin = wmin[n][0]
         if n == 1:
-            # Ngay cả 1 bộ cũng không đạt sau cap -> nhường thời gian còn lại cho C1
             if log is not None:
                 log.update(ub=ub, trace=trace, t=round(time.time() - t0, 1), wmin_fail=wmin.get(1))
             return None
@@ -470,7 +530,6 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
             step_dl = deadline
             step_opts = opts
         else:
-            # Nhảy vượt nhiều bậc: giới hạn thời gian thăm dò để nếu overshoot vẫn còn đủ giờ thu hẹp về biên thật
             cap = min(rem, max(10.0, 0.25 * rem))
             step_dl = time.time() + cap
             step_opts = dict(opts, ws_free=False)
@@ -495,7 +554,6 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
         if is_frontier:
             last_failed_n = n_try
             break
-        # Overshoot ở bước nhảy > lo + 1: hạ trần xuống n_try để bước sau thu hẹp vào (lo, n_try)
         jump_ceiling = n_try
         ceil_wmin = wmin[n_try][0] if n_try in wmin else None
         consec_overshoots += 1

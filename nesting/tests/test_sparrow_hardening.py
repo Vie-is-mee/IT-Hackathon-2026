@@ -246,3 +246,35 @@ def test_cli_sparrow_warmstart_curriculum(tmp_path):
     rep = check(inp, out)
     assert rep["valid"] and rep["n_strict"] >= 11, (rep["n_strict"], err[-1000:])
     assert wall < 25 + 2.0, wall
+
+
+def test_build_output_anchor_origin_wall_reclaim():
+    """anchor_origin=True tịnh tiến cứng bố cục lệch (+1.005, +1.005) từ jagua-rs về sát (0, 0), giữ hợp lệ strict."""
+    sq = [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]]
+    inp = {"L": 6000, "W": 1500, "pieces": [{"id": "S", "quantity": 2, "vertices": sq}]}
+    # Đặt 2 mảnh tại x_min=1.005, y_min=1.005 và mảnh 2 chạm x_max=6001.004 (span_x=5999.999 <= 6000, span_y=1499.999 <= 1500)
+    placed = [("S", 0.0, (51.005, 51.005)), ("S", 0.0, (5951.004, 1451.004))]
+    out = sparrow_engine.build_output(inp, placed, anchor_origin=True)
+    rep = check(inp, out)
+    assert rep["valid"] and rep["n_strict"] == 1, rep["errors"]
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not _has_spyrrow(), reason="chưa cài spyrrow")
+def test_cli_sparrow_e19_wall_reclaim_and_tuned(tmp_path):
+    """Kiểm nhanh cấu hình E19b (wall_reclaim + sep=1.005 + conc + expl_frac=0.65 + fast_sep) trên ca thật."""
+    inp = load_json_strict((DATA / "set_000233.json").read_text(encoding="utf-8"))
+    ov = {
+        "engine": "sparrow",
+        "sp_orient": "mrr4",
+        "sp_sep": 1.005,
+        "sp_wall_reclaim": True,
+        "sp_conc": [0.01, 0.01],
+        "sp_expl_frac": 0.65,
+        "sp_iter_lim": 120,
+        "sp_strike_lim": 2,
+    }
+    out, wall, err = _run_cli(tmp_path, inp, 20, ov)
+    rep = check(inp, out)
+    assert rep["valid"] and rep["n_strict"] >= 15, (rep["n_strict"], err[-1000:])
+    assert wall < 20 + 2.0, wall

@@ -647,8 +647,12 @@ def _solve_sparrow(inp, hard, verbose, workers=None):
         sp_workers = int(CFG_OVERRIDE.get("sp_workers", workers if workers is not None else (os.cpu_count() or 4)))
         opts = {}
         for k_cfg, k_opt in (
+            ("sp_wall_reclaim", "wall_reclaim"),
             ("sp_conc", "conc"),
             ("sp_poly_simpl", "poly_simpl"),
+            ("sp_expl_frac", "expl_frac"),
+            ("sp_iter_lim", "iter_no_imprv_limit"),
+            ("sp_strike_lim", "strike_limit"),
             ("sp_ws_free", "ws_free"),
             ("sp_ws_frac", "ws_frac"),
             ("sp_ws_exact", "ws_exact"),

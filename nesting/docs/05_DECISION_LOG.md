@@ -402,3 +402,38 @@ Input ở `runs_tmp/synth/` (ngoài repo): `mixed` (2 chữ nhật, chữ L, tr�
      - Mảnh chỉ lọt ở góc chéo (không bội 90° quanh MRR): `mrr4` đơn thuần không chứa góc chéo; cần fallback/chuyển góc khi không dựng được hoặc warm-start sang `free`/`mix8`.
      - Đã kiểm thử thực tế `spyrrow 0.10.0`: đỉnh thẳng hàng chạy OK; `initial_solution` (warm-start từ nghiệm `mrr4` sang `free`) chạy OK (`248,46 → 203,09` trong 1 s).
 - **Bước kế:** Đào sâu tối ưu + gia cố `sparrow_engine.py` (chia pha exploration/compression + early_termination / multi-phase / warm-start / `poly_simpl_tolerance` & `sep` / sửa lỗi biên) ⇒ A/B trên `dev2` (E18+) ⇒ xác nhận cuối cùng 1 lần trên `holdout2` ⇒ chốt `C2`.
+
+### 2026-12-16 · E18-hardening · Audit đối kháng & sửa lỗi biên cho `sparrow_engine.py` + bảo mật web demo (commit 05286be) — **KEEP**
+- Viết 12 test đối kháng (`tests/test_sparrow_hardening.py`) và phát hiện **2 lỗi ẩn nghiêm trọng** (đã vá + pass 142/142 test):
+  1. **Mất chính xác `f32` khi tọa độ gốc lệch lớn (`+1e6, -2e6`):** `jagua-rs` dùng `f32` (~0,125 mm ULP ở mức `2e6`) khiến toàn bộ nghiệm bị `validator.check` strict từ chối (`n_strict = 0`). **Vá:** `item_shape()` đưa mọi đa giác về tâm `(0, 0)` ở `float64` trước khi nạp vào `spyrrow`.
+  2. **Mảnh tí hon (`UB × per_set >> MAX_ITEMS`):** kiểm tra `max(1, int(start_frac * ub)) * per_set > MAX_ITEMS` trả `None` trong < 1 ms để nhường đường `C1` (thay vì kẹt ở trần 3.000 mảnh).
+  3. **Bẫy mật độ thấp (`max_n < 0,5·UB`) & nhảy overshoot:** thêm Pha A thăm dò có giới hạn thời gian + lùi tự động và Pha B thu hẹp khung / nhị phân `O(log)` khi bước nhảy `> lo + 1` thất bại.
+  4. **Mảnh chỉ lọt góc chéo (không nằm trong `mrr4`) & tròn sát `W = 1500` (`r = 750`):** `orientations(..., L, W)` tự mở sang `free` nếu không góc rời rạc nào vừa tấm; `_has_oversized_circle` phát hiện tức thì `r = 750` để nhường `C1`.
+  5. **Web demo (`web/server.py`, `app.js`, `index.html`):** sửa XSS SVG/tooltip, từ chối JSON `NaN`, khóa 1 job tối ưu mỗi lúc (`429`), bỏ Google Fonts để chạy offline, đổi nhãn "checker chính thức" → "validator hình học".
+
+### 2026-12-16 · E18b & E18c · Khảo sát có kiểm soát 15 biến thể sparrow trên 12 ca sát nút `dev2` @ 60 s (Kaggle Xeon 4 vCPU, 192 lượt chạy)
+- Artifact: `results/exp/E18b_sweep.jsonl` (`khiemvn`, 108 lượt) và `results/exp/E18c_sweep.jsonl` (`nguyenminhtric`, 84 lượt). **192/192 hợp lệ khe** (`valid_gap = True`).
+- **E18b (so với `v0_base`: `mrr4, sep=1.02`, MeanW 6.057,35 mm, 2/12 đạt ≤ 6.000):**
+  - `v2_conc` (`sep=1.005, conc=(0.01,0.01)`): **6.042,14 mm (−15,21 mm, 7W/5L, 3/12 đạt, MinGap 1,00437)** — **#1 MeanW**.
+  - `v1_sep` (`sep=1.005`): **6.043,96 mm (−13,39 mm, 6W/6L, 4/12 đạt, MinGap 1,00472)** — **#1 số ca vượt 6.000**.
+  - `v7_poly002` (`poly_simpl=0.002`): 6.070,57 (+13,23 mm, 5W/7L) — **REJECT**.
+  - Toàn bộ nhánh cắt bớt thời gian `mrr4` để warm-start `free` (`v3_ws_free` +8,6, `v5_ws_free_et` +13,6, `v8_coarse_to_exact` +16,4, `v4_ws_free_conc` +17,9) và `v6_mrr4_restart` (+76,1 mm, 2W/10L) đều **thua `v0_base`** ⇒ **REJECT** giả thuyết warm-start/restart cắt ngang Exploration (Exploration của sparrow tỉ lệ siêu tuyến tính với thời gian liên tục).
+- **E18c (so với neo chung `c0_anchor = v2_conc`: MeanW 6.060,78 mm, 0/12 đạt):**
+  - `c3_fast_sep` (`iter_no_imprv_limit=120, strike_limit=2`): **6.049,72 mm (−11,05 mm, 6W/5L, 1/12 đạt, MinGap 1,00454)** — **#1 MeanW E18c**.
+  - `c2_split65_35` (65% explore / 35% compress): **6.056,10 mm (−4,68 mm, 7W/4L, 2/12 đạt, MinGap 1,00448)** — **#1 tỉ lệ thắng/thua**.
+  - `c6_ws_80_20_exact`: 6.058,09 (−2,69 mm nhưng 3W/9L, thua đa số ca) — **REJECT**.
+  - `c4_samp_hi` (80/40): 6.061,21 (+0,44 mm, 6W/6L) — trung tính, bỏ.
+  - `c5_ws_50_50_exact`: +29,13 mm (3W/8L) — **REJECT**.
+  - `c1_mix8`: **+31,89 mm (3W/9L, 0/12 đạt)** — **REJECT** (xác nhận `mrr4` vượt trội `mix8`).
+
+### 2026-12-16 · E18-wall-reclaim · Phát hiện đệm mép vải `2 × sep` của `jagua-rs` — **KEEP (đưa vào E19)**
+- Từ ca bất thường `set_000233` ở E18c (`sol.width = 6.001,0 mm` nhưng `validator` báo hợp lệ `≤ 6.000 mm`), đo trực tiếp tọa độ thật của `jagua-rs` với `sep = 1,02 / 10,0 / 1,005`:
+  - `jagua-rs` chừa trọn **`1,0 × sep` ở cả 4 mép biên** (`min_x ≈ sep`, `max_x ≈ sol.width − sep`, `min_y ≈ sep`, `max_y ≈ H − sep`), tức lãng phí **`2 × sep` (~2,04 mm)** theo cả `W` (tương đương ~8,2 mm chiều dài) lẫn `L` (~2,04 mm) dù đề bài cho phép mảnh chạm mép vải.
+- **Vá chính xác trong `sparrow_engine.py` (`wall_reclaim = True`):**
+  1. Truyền `strip_height = W + 2·sep − 0,004` (dùng trọn khổ `W` trừ 0,004 mm chống nhiễu `f32`).
+  2. Trong `pump()`, tính trực tiếp `real_span = (max_x − min_x, max_y − min_y)` của mảnh thật ngay khi `sol.width ≤ L + 2·sep + 4`, gửi `feas` ngay khi `real_span ≤ (L, W)`.
+  3. `build_output(..., anchor_origin=True)` tịnh tiến cứng toàn bộ bố cục về sát `(0, 0)` (bảo toàn 100% khoảng cách cặp và phép xoay cứng) rồi luôn kiểm bằng `validator.check` strict.
+- Kiểm chứng cục bộ trên `set_000233` (n=17, 3 s): `span_y = 1.499,9917 ≤ 1.500`, `span_x` giảm `6.406,9 → 6.328,7 mm`, `validator` strict 0 lỗi.
+- **Bước kế (E19a + E19b, chạy song song 2 tài khoản Kaggle, mỗi thí nghiệm = 1 tài khoản, đủ 60 ca `dev2` @ 100 s AB/BA):**
+  - **E19a (`khiemvn`, 3×20 ca):** A = chuẩn `E17_B` (`mrr4, sep=1.02, wall_reclaim=False`) vs B = `v2_geom` (`mrr4, sep=1.005, wall_reclaim=True, conc=[0.01,0.01]`).
+  - **E19b (`nguyenminhtric`, 3×20 ca):** A = `v2_geom` vs B = `v2_tuned` (`v2_geom` + `expl_frac=0.65, iter_lim=120, strike_lim=2`).
