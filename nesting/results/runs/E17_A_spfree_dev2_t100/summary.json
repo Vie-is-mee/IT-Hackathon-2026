@@ -1,0 +1,12 @@
+{
+ "run_id": "E17_A_spfree_dev2_t100",
+ "cases": 60,
+ "invalid": 0,
+ "timeouts": 0,
+ "total_n_strict": 1075,
+ "total_WA_strict": 120071798.53099743,
+ "wall_max": 98.29229101400006,
+ "wall_mean": 97.98101822678323,
+ "wall_p95": 98.14122950000001,
+ "peak_rss_mb_max": 311.640625
+}

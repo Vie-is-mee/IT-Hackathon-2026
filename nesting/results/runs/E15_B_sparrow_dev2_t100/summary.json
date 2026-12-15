@@ -1,0 +1,12 @@
+{
+ "run_id": "E15_B_sparrow_dev2_t100",
+ "cases": 60,
+ "invalid": 0,
+ "timeouts": 0,
+ "total_n_strict": 1073,
+ "total_WA_strict": 120897927.60698195,
+ "wall_max": 98.199736218,
+ "wall_mean": 97.97904600400003,
+ "wall_p95": 98.12796377999985,
+ "peak_rss_mb_max": 298.17578125
+}

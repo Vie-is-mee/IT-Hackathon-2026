@@ -1,0 +1,12 @@
+{
+ "run_id": "E15_A_c1_dev2_t100",
+ "cases": 60,
+ "invalid": 0,
+ "timeouts": 0,
+ "total_n_strict": 1019,
+ "total_WA_strict": 145570787.78026745,
+ "wall_max": 98.14913651000006,
+ "wall_mean": 97.67291867524997,
+ "wall_p95": 97.99696074099984,
+ "peak_rss_mb_max": 1732.52734375
+}

@@ -369,3 +369,36 @@ Input ở `runs_tmp/synth/` (ngoài repo): `mixed` (2 chữ nhật, chữ L, tr�
 - Ladder cục bộ 923 với mrr4: **33 bộ** (C1 30, sparrow-free 31).
 - E17 (Kaggle nguyenminhtric, 2 × 30 ca dev2): sparrow-free vs sparrow-mrr4 — đẩy 00:37.
 - Rủi ro overfit: chọn trên 4 ca dev2 ⇒ phải xác nhận trên holdout2.
+
+### 2026-12-16 · E16b · Song song nhiều seed (`o4x2` / `o4x4`, cục bộ, 4 ca dev2, seed 0, 40 s) — **REJECT**
+- Artifact: `results/exp/E16_sparrow_params.jsonl` (8 dòng mới so với `ortho4` 1×4 luồng seed 0):
+  - `set_000040` (n=8): `ortho4` **6.482,5** vs `o4x2` 6.581,6 vs `o4x4` 6.697,1
+  - `set_000266` (n=18): `ortho4` **6.141,9** vs `o4x2` 6.189,6 vs `o4x4` 6.197,1
+  - `set_000590` (n=15): `ortho4` **6.318,3** vs `o4x2` 6.341,0 vs `o4x4` 6.417,6
+  - `set_000923` (n=32): `ortho4` **5.877,6** vs `o4x2` 5.913,8 vs `o4x4` 5.966,4
+- **REJECT** tách nhân cho nhiều tiến trình song song ở 40 s: 1 tiến trình sparrow dùng đủ 4 luồng thắng cả `o4x2` (2×2w) và `o4x4` (4×1w) trên **4/4 ca** (ngắn hơn 0,4–3,2%). Giữ 1 tiến trình `num_workers = cpu_count` trong mỗi bước ladder.
+
+### 2026-12-16 · E15 · `C1` vs `sparrow-free`, dev2 (60 ca) @100 s, Kaggle CPU (khiemvn, Xeon 2,2 GHz 4 vCPU, AB/BA) — **THẮNG ÁP ĐẢO**
+- Run: `results/runs/E15_A_c1_dev2_t100` vs `results/runs/E15_B_sparrow_dev2_t100` (gộp từ 3 kernel `p1/p2/p3`).
+- Kết quả:
+  - n strict: **1.019 → 1.073 (+54, +5,3%)**; thắng **45** / thua **1** (`set_000957`: 27→26) / hòa 14; sign test **p < 0,0001**.
+  - WA_strict: **145.570.787,78 → 120.897.927,61 mm² (−16,95%)**.
+  - Hợp lệ: **60/60** cả hai; timeout: **0/0**; wall max 98,1 / 98,2 s; RSS đỉnh **1.733 MB → 298 MB** (giảm gần 6×).
+- Kiểm tái lập giữa hai tài khoản: `E15_B` (khiemvn) vs `E17_A` (nguyenminhtric), cùng cấu hình `sparrow-free`: n 1.073 vs 1.075 (khác 4/60 ca ±1, do dừng theo thời gian thực).
+
+### 2026-12-16 · E17 · `sparrow-free` vs `sparrow-mrr4`, dev2 (60 ca) @100 s, Kaggle CPU (nguyenminhtric, 4 vCPU, AB/BA) — **THẮNG TUYỆT ĐỐI**
+- Run: `results/runs/E17_A_spfree_dev2_t100` vs `results/runs/E17_B_spmrr4_dev2_t100` (gộp từ 2 kernel `h1/h2`).
+- Kết quả:
+  - n strict: **1.075 → 1.111 (+36, +3,3%)**; thắng **29** / thua **0** / hòa 31; sign test **p < 0,0001**.
+  - WA_strict: **120.071.798,53 → 107.898.189,22 mm² (−10,14%)**.
+  - Hợp lệ: **60/60** cả hai; timeout: **0/0**; wall max 98,3 / 98,2 s; RSS đỉnh 312 / 314 MB.
+  - So chéo `E15_A (C1)` vs `E17_B (sparrow-mrr4)` trên cùng `dev2`: **1.019 → 1.111 (+92 bộ, +9,0%)**, **57 thắng / 0 thua / 3 hòa** (`set_000233`, `set_000512`, `set_000957`); hiệu suất sử dụng vải TB **73,04% → 80,02%** (min 74,96%, max 85,02%), tổng WA giảm **−25,88%**.
+- **Chẩn đoán sâu trace của E17_B (`sparrow-mrr4`) — phát hiện nút thắt lớn mới:**
+  1. **Nút thắt chia pha 80/20 (`early_termination=False`):** nhiều ca đạt bước cuối ở **81–97 s** (`set_000792` 97,3 s, `000884` 94,9 s, `000240` 91,7 s, `000328` 90,4 s) và **25/59 ca thất bại có `wmin_fail ≤ 6.180 mm`** (trong đó **9 ca chỉ thừa ≤ 1%**, sát nhất `set_000737` = **6.003,9 mm (+0,06%)** ở `t = 97,1 s`, `set_000170` = 6.017,6 mm ở `95,6 s`). Nguyên nhân: `sparrow_engine.py` đặt `early_termination=False, total_computation_time=remaining`, nên sparrow chờ đủ **80% thời gian còn lại** mới kết thúc Exploration để vào Compression (nơi thực sự ép chiều dài dưới 6.000 mm) ở khoảng giây ~80–97!
+  2. **Độ phình bảo thủ kép:** `sep = 1.02` (+0,02 mm khi EPS = 1e-6) + `poly_simpl_tolerance = 0.001` (mặc định sparrow, phình đa giác tối đa 0,1% diện tích) có thể đang làm mất các ca sát nút 6.003–6.050 mm.
+  3. **Audit độ bền biên (red-team `sparrow_engine.py`):**
+     - `start_frac = 0.5` và bước nhảy thích nghi `int(n * L / w)` thiếu cơ chế lùi/nhị phân: nếu `n_start` bất khả thi (mật độ tối đa < 50%) sẽ đốt sạch 95 s rồi fallback C1 còn 0,5 s ⇒ `n = 0`; nếu bước nhảy nhảy vượt qua `n_opt` sẽ mất toàn bộ khoảng trung gian.
+     - Hình tròn `r = 750` (sát `W = 1500`): 64-giác ngoại tiếp có đường kính `1501,8 mm > W` ⇒ đã tái hiện `RuntimeError: could not construct an initial placement` trong `spyrrow`.
+     - Mảnh chỉ lọt ở góc chéo (không bội 90° quanh MRR): `mrr4` đơn thuần không chứa góc chéo; cần fallback/chuyển góc khi không dựng được hoặc warm-start sang `free`/`mix8`.
+     - Đã kiểm thử thực tế `spyrrow 0.10.0`: đỉnh thẳng hàng chạy OK; `initial_solution` (warm-start từ nghiệm `mrr4` sang `free`) chạy OK (`248,46 → 203,09` trong 1 s).
+- **Bước kế:** Đào sâu tối ưu + gia cố `sparrow_engine.py` (chia pha exploration/compression + early_termination / multi-phase / warm-start / `poly_simpl_tolerance` & `sep` / sửa lỗi biên) ⇒ A/B trên `dev2` (E18+) ⇒ xác nhận cuối cùng 1 lần trên `holdout2` ⇒ chốt `C2`.
