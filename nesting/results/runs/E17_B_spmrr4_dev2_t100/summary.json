@@ -1,0 +1,12 @@
+{
+ "run_id": "E17_B_spmrr4_dev2_t100",
+ "cases": 60,
+ "invalid": 0,
+ "timeouts": 0,
+ "total_n_strict": 1111,
+ "total_WA_strict": 107898189.21974641,
+ "wall_max": 98.212110123,
+ "wall_mean": 97.99505732763336,
+ "wall_p95": 98.13037267200002,
+ "peak_rss_mb_max": 313.9453125
+}

@@ -1,6 +1,6 @@
 # 07 — HANDOFF ĐẦY ĐỦ CHO AGENT TIẾP THEO (đọc file này trước tiên)
 
-> **Cập nhật lần cuối:** 15/12/2026 ~00:45 (GMT+7) · người viết: Claude Code (Opus 5.5) · nhánh `dev/p0`
+> **Cập nhật lần cuối:** 16/12/2026 ~00:35 (GMT+7) · nhánh `dev/p0`
 > File này tự đủ ngữ cảnh. Các file khác: `05_DECISION_LOG.md` (nhật ký thí nghiệm chi tiết, nguồn sự thật về số liệu),
 > `06_HANDOFF_AND_STATUS.md` (tóm tắt ngắn), `02_RESEARCH_MATRIX.md` (nguồn paper R1–R10), `03_EXPERIMENT_PROTOCOL.md`.
 > Quy ước: agent nào làm tiếp thì **cập nhật mục 0, 6, 7, 8** của file này sau mỗi mốc (kết quả mới, job mới, quyết định mới).
@@ -14,13 +14,14 @@
   (1 lỗi bất kỳ ⇒ n = 0).
 - **Bản mặc định đã kiểm (tag cục bộ `C1`, commit da121aa):** raster BLF + `inc` (nén chính xác mỗi lần đặt) + `rr`
   (ruin & recreate đuôi). Holdout150: 2.585 bộ vs 2.511 bản cũ (+74, 70 thắng / 0 thua).
-- **Hướng mới đang kiểm (E15, commit 9818f2f):** engine **sparrow** (SOTA nesting mã nguồn mở, MIT) qua gói Python
-  `spyrrow`, bật bằng `--override '{"engine": "sparrow"}'`. Cục bộ 6 ca dev2: **100 → 107 bộ** (+7%), mọi lời giải hợp lệ.
-  **Chưa là mặc định** — chờ A/B Kaggle E15.
-- **Phát hiện mới nhất (E16, cục bộ):** giới hạn góc xoay (ortho4 / mrr4 / mix8) cho sparrow chiều dài ngắn hơn xoay tự do
-  1,4–5,5% ở mọi ca × seed. Engine giờ có `sp_orient` (mặc định **mrr4** = 4 góc vuông quanh hộp bao nhỏ nhất). Ca 923:
-  33 bộ (C1: 30). Đang A/B trên Kaggle (E17).
-- E14: `rr` chỉ +1 / 60 trên dev2 ⇒ phần tăng của C1 gần như từ `inc`.
+- **Kết quả mới nhất trên `dev2` (60 ca, Kaggle CPU 4 vCPU @100 s, 60/60 hợp lệ, 0 timeout):**
+  - **E15 (`C1` vs `sparrow-free`):** 1.019 → **1.073** (+54, 45 thắng / 1 thua, p < 1e-4), WA −16,95%, RSS đỉnh 1.733 → 298 MB.
+  - **E17 (`sparrow-free` vs `sparrow-mrr4`):** 1.075 → **1.111** (+36, **29 thắng / 0 thua**, p < 1e-4), WA −10,14%.
+  - Tổng hợp trên `dev2` (`C1` → `sparrow-mrr4`): **1.019 → 1.111 (+92 bộ, +9,0%)**, **57 thắng / 0 thua / 3 hòa**, hiệu suất vải TB **73,04% → 80,02%**, WA giảm **−25,88%**.
+  - **E16b (cục bộ):** `o4x2` / `o4x4` thua `ortho4` (1×4 luồng) trên 4/4 ca ⇒ không tách tiến trình song song.
+- **Hướng tối ưu ngay trước mắt (chẩn đoán từ trace E17):**
+  - 9/60 ca chỉ còn cách +1 bộ `≤ 1%` (`set_000737`: `6.003,9 mm`), 19 ca `≤ 2%`, và đa số mới vào pha Compression ở giây ~80–97 do `early_termination=False` chia cứng 80/20 trên toàn bộ thời gian còn lại.
+  - Đồng thời cần gia cố độ bền biên (khởi tạo/bước nhảy lùi khi bất khả thi, hình tròn sát `W=1500`, góc chéo bắt buộc) và thử tối ưu chia pha + `early_termination` + warm-start + `poly_simpl_tolerance`/`sep` trước khi xác nhận 1 lần trên `holdout2` để chốt `C2`.
 - **Hạn:** nộp vòng loại **20/12/2026 23:59**. Mã được tag lúc hết giờ là bản chấm.
 
 ## 1. Vị trí, môi trường, quy tắc bắt buộc
@@ -125,7 +126,9 @@ Dữ liệu train (đo 15/12):
 | Chẩn đoán | worker inc+rr | mỗi worker chỉ **1–2 lượt greedy / 40 s**, R&R 2–9 lần thử | tìm kiếm quá nông ⇒ cần bộ máy va chạm nhanh |
 | E15-proto | sparrow leo thang n (cục bộ, 6 ca dev2, 95 s) | 6→7, 16→17, 9→10, 13→14, 26→28, 30→31 (100 → 107), strict hợp lệ; n+1 thất bại còn dài hơn L 1,5–5,9% | đưa vào engine tùy chọn; chờ A/B |
 | E14 | dev2: inc vs inc+rr (Kaggle) | 1.018 → 1.019 (1 / 0) | rr đóng góp nhỏ |
-| E16 | biến thể góc sparrow (n = n_đạt + 1, 40 s, đo chiều dài, 4 ca × 2 seed) | giới hạn góc thắng free mọi ca (−1,4…−5,5%); mrr4 ≈ ortho4 ≈ mix8 (khác biệt trong nhiễu) | `sp_orient` mặc định mrr4; A/B ở E17 |
+| E16 / E16b | biến thể góc & đa tiến trình sparrow (cục bộ, 4 ca) | giới hạn góc thắng free mọi ca (−1,4…−5,5%); `o4x2`/`o4x4` thua `ortho4` 1×4w trên 4/4 ca | giữ 1 tiến trình 4 luồng; `sp_orient` mặc định `mrr4` |
+| E15 | dev2 (60): C1 vs sparrow-free (Kaggle khiemvn @100 s) | **1.019 → 1.073 (+54; 45/1, p < 1e-4)**, WA −16,95%, 60/60 hợp lệ, RSS 1.733 → 298 MB | **giữ hướng sparrow** |
+| E17 | dev2 (60): sparrow-free vs sparrow-mrr4 (Kaggle nguyenminhtric @100 s) | **1.075 → 1.111 (+36; 29/0, p < 1e-4)**, WA −10,14%, 60/60 hợp lệ (tổng C1→mrr4: +92 bộ, 57/0/3, util 80,02%) | **mrr4 thắng tuyệt đối** |
 
 Bài học rút ra:
 1. Đo chẩn đoán trước khi tinh chỉnh. Chẩn đoán "1–2 lượt greedy" mới cho thấy tinh chỉnh tham số là đường cụt.
@@ -157,29 +160,26 @@ Biến thể trong `sparrow_params.py`:
 
 | Job | Tài khoản / kernel | Nội dung | Đẩy lúc | Trạng thái | Thu kết quả |
 |---|---|---|---|---|---|
-| E14 | nguyenminhtric | dev2: inc vs inc+rr | 14/12 23:12 | **XONG, đã gộp + ghi log** | — |
-| E15 | khiemvn `nest-e15-sparrow-dev2-p1/p2/p3` | dev2 3 × 20 ca: A = C1 mặc định vs B = `{"engine": "sparrow"}` (xoay tự do, start 0,5) | 14/12 23:59 | RUNNING (00:23), dự kiến xong ~01:10 | run `E15_A_c1_dev2_t100`, `E15_B_sparrow_dev2_t100` |
-| E16 | cục bộ | biến thể góc | 15/12 | **XONG** | `results/exp/E16_sparrow_params.jsonl` |
-| E17 | nguyenminhtric `nest-e17-orient-dev2-h1/h2` | dev2 2 × 30 ca: A `{"engine": "sparrow", "sp_orient": "free"}` vs B `{"engine": "sparrow", "sp_orient": "mrr4"}` | 15/12 00:37 | đã đẩy, dự kiến xong ~02:20 | run `E17_A_spfree_dev2_t100`, `E17_B_spmrr4_dev2_t100` (dataset `nguyenminhtric/nest-wheels` đã tạo) |
+| E14 | nguyenminhtric | dev2: inc vs inc+rr | 14/12 23:12 | **XONG, đã gộp + ghi log** | `E14_A/B` |
+| E15 | khiemvn `nest-e15-sparrow-dev2-p1/p2/p3` | dev2 3 × 20 ca: C1 vs sparrow-free | 14/12 23:59 | **XONG, đã gộp + ghi log** | `E15_A_c1_dev2_t100`, `E15_B_sparrow_dev2_t100` |
+| E16 / E16b | cục bộ | biến thể góc + `o4x2`/`o4x4` | 15/12 | **XONG, đã ghi log** | `results/exp/E16_sparrow_params.jsonl` |
+| E17 | nguyenminhtric `nest-e17-orient-dev2-h1/h2` | dev2 2 × 30 ca: sparrow-free vs sparrow-mrr4 | 15/12 00:37 | **XONG, đã gộp + ghi log** | `E17_A_spfree_dev2_t100`, `E17_B_spmrr4_dev2_t100` |
 
 ## 7. Việc tiếp theo (theo thứ tự ưu tiên)
 
-1. **Thu E14, E15**: tải output, gộp records, chạy `compare_runs.py`, ghi vào 05 + mục 4 / 6 ở đây.
-   - Nếu E15 B thắng rõ (sign test, 0 lỗi strict, wall max < 100 s): chuẩn bị đổi mặc định sang engine sparrow.
-2. **Thu E17** (sparrow-free vs sparrow-mrr4). Nếu mrr4 thắng thì cấu hình chốt = engine sparrow + mrr4.
-   - Lưu ý: E15 nhánh B dùng xoay tự do (code lúc đẩy). Tổng hợp C1 → sparrow-mrr4 ≈ E15 + E17.
-3. Đo `o4x2` / `o4x4` (song song nhiều seed) để biết có nên chạy song song ở bước n khó không.
-4. **Xác nhận cuối trên `holdout2`** (152 ca, dùng 1 lần): C1 vs engine sparrow cấu hình chốt.
-   - Đạt thì đổi `DEFAULT_CFG` thành `{"engine": "sparrow", ...}`, giữ đường cũ làm fallback.
-   - Cập nhật README, AI_DISCLOSURE (khai báo sparrow / spyrrow / jagua-rs + giấy phép), `requirements.txt` thêm
-     `spyrrow==0.10.0`.
-   - Test, tag `C2`.
-5. Tùy chọn: dừng sớm khi n+1 vô vọng (thời gian chạy là tiêu chí phụ). Cần dữ liệu `wmin_fail` để đặt ngưỡng.
-6. Việc của đội (không tự làm):
-   - điền AI_DISCLOSURE;
-   - quyết định push lịch sử `dev/p0`;
-   - hỏi BTC: strict vs raw, cách đo thời gian, checker chính thức, môi trường chạy có cài được gói pip có wheel không.
-     **Rủi ro cần hỏi:** nếu máy chấm không cài được spyrrow thì solver tự rơi về C1 (đã có fallback + test).
+1. **Đào sâu & tối ưu `sparrow_engine.py` (E18 — đo cục bộ trên các ca sát nút `dev2` rồi A/B Kaggle trên `dev2`):**
+   - Tối ưu lịch pha `exploration_time` / `compression_time` + `early_termination` (hiện 80/20 làm 25 ca sát nút chỉ vào Compression ở giây 80–97) và thử warm-start `mrr4 → free/mix8` hoặc multi-restart khi compression dừng sớm mà còn dư thời gian.
+   - Đo tác động `poly_simpl_tolerance` (mặc định 0,001 → thử 0,0001 / None) và `sep` (1,02 → 1,002–1,005, vẫn kiểm validator strict).
+   - Gia cố độ bền biên (red-team): xử lý `start_frac` bất khả thi / bước nhảy nhảy vượt `n_opt` (giảm dần / nhị phân có giới hạn thời gian thăm dò), hình tròn lớn sát `W = 1500` (tự nhận biết hoặc tăng số cạnh/fallback kịp thời), mảnh chỉ lọt góc chéo (không nằm trong `mrr4`).
+   - Nghiên cứu dừng sớm an toàn khi `n+1` vô vọng để thắng tie-break thời gian (nhưng không đánh đổi `n`).
+2. **Xác nhận cuối trên `holdout2`** (152 ca, dùng 1 lần): `C1` vs cấu hình `sparrow` chốt.
+   - Đạt thì đổi `DEFAULT_CFG` sang `engine = "sparrow"`, giữ `C1` làm fallback an toàn.
+   - Cập nhật `README.md`, `AI_DISCLOSURE.md`, `requirements.txt` (`spyrrow==0.10.0`), `thuyet-minh.md`, rà lại web demo (XSS/offline font).
+   - Chạy toàn bộ `pytest` + test biên mới, tag `C2`.
+3. Việc của đội (không tự làm):
+   - điền `AI_DISCLOSURE.md` theo mẫu BTC;
+   - quyết định push lịch sử `dev/p0` lên GitHub;
+   - hỏi BTC: strict vs raw, cách đo thời gian, checker chính thức, môi trường chấm có cài được wheel `spyrrow` không.
 
 ## 8. Rủi ro / điều cần nhớ
 
