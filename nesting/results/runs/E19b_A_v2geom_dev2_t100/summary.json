@@ -1,0 +1,12 @@
+{
+ "run_id": "E19b_A_v2geom_dev2_t100",
+ "cases": 60,
+ "invalid": 0,
+ "timeouts": 0,
+ "total_n_strict": 1116,
+ "total_WA_strict": 105726971.5392339,
+ "mean_util_pct": 80.42,
+ "wall_max": 98.17,
+ "wall_mean": 97.95,
+ "peak_rss_mb_max": 338.0
+}

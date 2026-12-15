@@ -437,3 +437,17 @@ Input ở `runs_tmp/synth/` (ngoài repo): `mixed` (2 chữ nhật, chữ L, tr�
 - **Bước kế (E19a + E19b, chạy song song 2 tài khoản Kaggle, mỗi thí nghiệm = 1 tài khoản, đủ 60 ca `dev2` @ 100 s AB/BA):**
   - **E19a (`khiemvn`, 3×20 ca):** A = chuẩn `E17_B` (`mrr4, sep=1.02, wall_reclaim=False`) vs B = `v2_geom` (`mrr4, sep=1.005, wall_reclaim=True, conc=[0.01,0.01]`).
   - **E19b (`nguyenminhtric`, 3×20 ca):** A = `v2_geom` vs B = `v2_tuned` (`v2_geom` + `expl_frac=0.65, iter_lim=120, strike_lim=2`).
+
+### 2026-12-16 · E19a & E19b · Xác nhận ghép cặp AB/BA trên đủ 60 ca `dev2` @ 100 s (Kaggle Xeon 4 vCPU) — **CHỐT `v2_geom` ĐỂ CHẠY HOLDOUT2**
+- **E19a (`khiemvn`, `E19a_A_e17base_dev2_t100` vs `E19a_B_v2geom_dev2_t100`):**
+  - `E17_B base` (trên mã đã gia cố): n = **1.112**, WA_strict = 107.300.082,29 mm² (khớp sát E17_B cũ 1.111 ⇒ gia cố không hồi quy).
+  - **`v2_geom`** (`mrr4, sep=1.005, wall_reclaim=True, conc=(0.01,0.01)`): n = **1.117 (+5 bộ)**, **6 thắng / 1 thua (`set_000808`: 24→23, còn cách 6,6 mm) / 53 hòa**, p = 0,125; WA_strict = **105.378.531,39 mm² (−1,92M mm², −1,79%)**; hiệu suất TB **80,49%**; 60/60 hợp lệ; 0 timeout; wall max 98,2 s; RSS đỉnh 312 MB.
+  - So chéo với `C1` (`E15_A`, n = 1.019): **1.019 → 1.117 (+98 bộ, +9,6%)**, **56 thắng / 0 thua / 4 hòa**, WA giảm **−27,6%**, hiệu suất TB **73,04% → 80,49%**.
+- **E19b (`nguyenminhtric`, `E19b_A_v2geom_dev2_t100` vs `E19b_B_v2tuned_dev2_t100`):**
+  - `v2_geom` (lặp độc lập trên tài khoản khác): n = **1.116**, WA_strict = 105.726.971,54 mm² (80,42%), `set_000808` đạt 24 bộ ở 56,7 s — độ tái lập rất cao (1.117 vs 1.116).
+  - `v2_tuned` (`+ expl_frac=0.65, iter_lim=120, strike_lim=2`): n = **1.111 (−5 bộ)**, **1 thắng / 6 thua / 53 hòa**, WA_strict = 107.171.280,37 mm² ⇒ **REJECT `v2_tuned`** (ở ngân sách 100 s, lịch 80/20 và separator mặc định của sparrow vượt trội).
+- **Audit toàn bộ 120 file output của `v2_geom` (`E19a_B` + `E19b_A`):**
+  - **120/120 hợp lệ strict**, **0** ứng viên `feas` bị validator từ chối bên trong ladder.
+  - Khoảng cách cặp nhỏ nhất toàn cục: **`1,004445 mm`** (lớn hơn `EPS = 1e-6` hơn 4.400 lần).
+  - Biên tọa độ toàn cục: `x ∈ [0,000500, 5999,876942]`, `y ∈ [0,000500, 1499,996760]` (tận dụng 99,9998% khổ vải `W = 1500 mm`, không vi phạm biên).
+- **Quyết định:** Freeze ứng viên **`C2` = `v2_geom`** (`engine="sparrow", sp_orient="mrr4", sp_sep=1.005, sp_wall_reclaim=True, sp_conc=[0.01,0.01]`, giữ `inc=True, rr=True` làm fallback). Tiến hành **E20: xác nhận cuối cùng 1 lần duy nhất trên `holdout2` (152 ca, chưa đụng)** so ghép cặp `C1` vs `C2` @ 100 s trên `khiemvn` (4 kernel × 38 ca).
