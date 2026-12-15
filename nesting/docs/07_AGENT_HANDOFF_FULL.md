@@ -1,6 +1,6 @@
 # 07 — HANDOFF ĐẦY ĐỦ CHO AGENT TIẾP THEO (đọc file này trước tiên)
 
-> **Cập nhật lần cuối:** 16/12/2026 ~00:35 (GMT+7) · nhánh `dev/p0`
+> **Cập nhật lần cuối:** 16/12/2026 ~03:00 (GMT+7) · nhánh `dev/p0`
 > File này tự đủ ngữ cảnh. Các file khác: `05_DECISION_LOG.md` (nhật ký thí nghiệm chi tiết, nguồn sự thật về số liệu),
 > `06_HANDOFF_AND_STATUS.md` (tóm tắt ngắn), `02_RESEARCH_MATRIX.md` (nguồn paper R1–R10), `03_EXPERIMENT_PROTOCOL.md`.
 > Quy ước: agent nào làm tiếp thì **cập nhật mục 0, 6, 7, 8** của file này sau mỗi mốc (kết quả mới, job mới, quyết định mới).
@@ -15,13 +15,11 @@
 - **Bản mặc định đã kiểm (tag cục bộ `C1`, commit da121aa):** raster BLF + `inc` (nén chính xác mỗi lần đặt) + `rr`
   (ruin & recreate đuôi). Holdout150: 2.585 bộ vs 2.511 bản cũ (+74, 70 thắng / 0 thua).
 - **Kết quả mới nhất trên `dev2` (60 ca, Kaggle CPU 4 vCPU @100 s, 60/60 hợp lệ, 0 timeout):**
-  - **E15 (`C1` vs `sparrow-free`):** 1.019 → **1.073** (+54, 45 thắng / 1 thua, p < 1e-4), WA −16,95%, RSS đỉnh 1.733 → 298 MB.
-  - **E17 (`sparrow-free` vs `sparrow-mrr4`):** 1.075 → **1.111** (+36, **29 thắng / 0 thua**, p < 1e-4), WA −10,14%.
-  - Tổng hợp trên `dev2` (`C1` → `sparrow-mrr4`): **1.019 → 1.111 (+92 bộ, +9,0%)**, **57 thắng / 0 thua / 3 hòa**, hiệu suất vải TB **73,04% → 80,02%**, WA giảm **−25,88%**.
-  - **E16b (cục bộ):** `o4x2` / `o4x4` thua `ortho4` (1×4 luồng) trên 4/4 ca ⇒ không tách tiến trình song song.
-- **Hướng tối ưu ngay trước mắt (chẩn đoán từ trace E17):**
-  - 9/60 ca chỉ còn cách +1 bộ `≤ 1%` (`set_000737`: `6.003,9 mm`), 19 ca `≤ 2%`, và đa số mới vào pha Compression ở giây ~80–97 do `early_termination=False` chia cứng 80/20 trên toàn bộ thời gian còn lại.
-  - Đồng thời cần gia cố độ bền biên (khởi tạo/bước nhảy lùi khi bất khả thi, hình tròn sát `W=1500`, góc chéo bắt buộc) và thử tối ưu chia pha + `early_termination` + warm-start + `poly_simpl_tolerance`/`sep` trước khi xác nhận 1 lần trên `holdout2` để chốt `C2`.
+  - **E15 (`C1` vs `sparrow-free`):** 1.019 → **1.073** (+54, 45/1, p < 1e-4), WA −16,95%, RSS 1.733 → 298 MB.
+  - **E17 (`sparrow-free` vs `sparrow-mrr4`):** 1.075 → **1.111** (+36, 29/0, p < 1e-4), WA −10,14%.
+  - **E18 + E19a (`E17_B base` vs `v2_geom` [`wall_reclaim + sep=1.005 + conc=(0.01,0.01)`]):** 1.112 → **1.117** (+5, 6/1; lặp độc lập E19b_A: 1.116). Tổng hợp `C1 → v2_geom`: **1.019 → 1.117 (+98 bộ, +9,6%, 56/0/4, WA −27,6%, hiệu suất TB 80,49%)**. Audit 120/120 output: min_gap toàn cục `1,004445 mm`, 0 lỗi strict.
+  - **E19b (`v2_geom` vs `v2_tuned`):** 1.116 → 1.111 (−5, 1/6) ⇒ **REJECT `v2_tuned`**.
+- **Đang chạy xác nhận cuối `E20` trên `holdout2` (152 ca, dùng 1 lần):** `C1` vs ứng viên freeze `C2` (`v2_geom`) trên `khiemvn` (4 kernel × 38 ca @ 100 s AB/BA). Đạt gate sẽ đổi `DEFAULT_CFG` sang `C2`, cập nhật README/AI_DISCLOSURE/requirements, tag `C2`.
 - **Hạn:** nộp vòng loại **20/12/2026 23:59**. Mã được tag lúc hết giờ là bản chấm.
 
 ## 1. Vị trí, môi trường, quy tắc bắt buộc
@@ -165,8 +163,9 @@ Biến thể trong `sparrow_params.py`:
 | E16 / E16b | cục bộ | biến thể góc + `o4x2`/`o4x4` | 15/12 | **XONG, đã ghi log** | `results/exp/E16_sparrow_params.jsonl` |
 | E17 | nguyenminhtric `nest-e17-orient-dev2-h1/h2` | dev2 2 × 30 ca: sparrow-free vs sparrow-mrr4 | 15/12 00:37 | **XONG, đã gộp + ghi log** | `E17_A_spfree_dev2_t100`, `E17_B_spmrr4_dev2_t100` |
 | E18b / E18c | khiemvn / nguyenminhtric `nest-e18{b,c}-sweep-p1..3` | 12 ca sát nút dev2 × 15 biến thể @ 60 s | 16/12 00:54 | **XONG, đã ghi log** | `results/exp/E18b_sweep.jsonl`, `E18c_sweep.jsonl` |
-| E19a | khiemvn `nest-e19a-geom-dev2-p1/p2/p3` | dev2 3 × 20 ca @ 100 s AB/BA: E17_B base vs `v2_geom` (`wall_reclaim + sep=1.005 + conc=(0.01,0.01)`) | 16/12 01:41 | RUNNING, dự kiến xong ~02:55 | `E19a_A_e17base_dev2_t100`, `E19a_B_v2geom_dev2_t100` |
-| E19b | nguyenminhtric `nest-e19b-tuned-dev2-p1/p2/p3` | dev2 3 × 20 ca @ 100 s AB/BA: `v2_geom` vs `v2_tuned` (`+ 65/35 + iter_lim=120 + strike_lim=2`) | 16/12 01:41 | RUNNING, dự kiến xong ~02:55 | `E19b_A_v2geom_dev2_t100`, `E19b_B_v2tuned_dev2_t100` |
+| E19a | khiemvn `nest-e19a-geom-dev2-p1/p2/p3` | dev2 3 × 20 ca @ 100 s AB/BA: E17_B base vs `v2_geom` | 16/12 01:41 | **XONG, đã gộp + ghi log (1.112 → 1.117, 6/1)** | `E19a_A_e17base_dev2_t100`, `E19a_B_v2geom_dev2_t100` |
+| E19b | nguyenminhtric `nest-e19b-tuned-dev2-p1/p2/p3` | dev2 3 × 20 ca @ 100 s AB/BA: `v2_geom` vs `v2_tuned` | 16/12 01:41 | **XONG, đã gộp + ghi log (1.116 → 1.111, 1/6, REJECT)** | `E19b_A_v2geom_dev2_t100`, `E19b_B_v2tuned_dev2_t100` |
+| E20 | khiemvn `nest-e20-holdout2-p1/p2/p3/p4` | **HOLDOUT2 (152 ca, dùng 1 lần)** 4 × 38 ca @ 100 s AB/BA: `C1` vs freeze `C2` (`v2_geom`) | 16/12 03:00 | đang đẩy, dự kiến xong ~05:10 | `E20_A_c1_holdout2_t100`, `E20_B_c2_holdout2_t100` |
 
 ## 7. Việc tiếp theo (theo thứ tự ưu tiên)
 

@@ -1,0 +1,12 @@
+{
+ "run_id": "E19b_B_v2tuned_dev2_t100",
+ "cases": 60,
+ "invalid": 0,
+ "timeouts": 0,
+ "total_n_strict": 1111,
+ "total_WA_strict": 107171280.36720389,
+ "mean_util_pct": 80.15,
+ "wall_max": 98.12,
+ "wall_mean": 97.94,
+ "peak_rss_mb_max": 343.2
+}

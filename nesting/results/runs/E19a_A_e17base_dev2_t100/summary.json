@@ -1,0 +1,12 @@
+{
+ "run_id": "E19a_A_e17base_dev2_t100",
+ "cases": 60,
+ "invalid": 0,
+ "timeouts": 0,
+ "total_n_strict": 1112,
+ "total_WA_strict": 107300082.28991193,
+ "mean_util_pct": 80.13,
+ "wall_max": 98.21,
+ "wall_mean": 97.96,
+ "peak_rss_mb_max": 318.9
+}
