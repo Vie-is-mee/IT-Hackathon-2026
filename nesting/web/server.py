@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import threading
 import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -9,11 +10,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT.parent))
 
-from checker import check  # noqa: E402
 from solver import solve  # noqa: E402
+from validator import check, load_json_strict, validate_input  # noqa: E402
 
 DATA = Path(os.environ.get("NEST_DATA", ROOT.parent.parent / "data" / "ITHackathon" / "train"))
 MAX_BODY = 5 * 1024 * 1024
+SOLVE_LOCK = threading.Lock()
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -45,16 +47,24 @@ class Handler(SimpleHTTPRequestHandler):
         if n > MAX_BODY:
             return self._json({"error": "file quá lớn"}, 413)
         try:
-            req = json.loads(self.rfile.read(n).decode("utf-8"))
+            req = load_json_strict(self.rfile.read(n).decode("utf-8"))
         except Exception:
             return self._json({"error": "JSON không hợp lệ"}, 400)
+        if not isinstance(req, dict):
+            return self._json({"error": "JSON phải là object"}, 400)
         try:
             if self.path == "/api/solve":
                 inp = req["input"]
-                t = float(min(max(req.get("time", 30), 30), 110))
-                t0 = time.time()
-                out = solve(inp, t)
-                el = time.time() - t0
+                validate_input(inp)
+                t = float(min(max(float(req.get("time", 30)), 30.0), 110.0))
+                if not SOLVE_LOCK.acquire(blocking=False):
+                    return self._json({"error": "Đang có một tiến trình tối ưu khác chạy, vui lòng chờ xong"}, 429)
+                try:
+                    t0 = time.time()
+                    out = solve(inp, t)
+                    el = time.time() - t0
+                finally:
+                    SOLVE_LOCK.release()
                 res = check(inp, out)
                 return self._json({"output": out, "check": res, "seconds": el})
             if self.path == "/api/check":

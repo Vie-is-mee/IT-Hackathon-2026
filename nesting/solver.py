@@ -639,15 +639,37 @@ def select_valid(inp, results, verbose=False):
     return out, vcheck(inp, out)
 
 
-def _solve_sparrow(inp, hard, verbose):
-    """E15: engine sparrow; None nếu thiếu spyrrow / lỗi / không ra lời giải (khi đó solve() chạy đường cũ với thời gian còn lại)."""
+def _solve_sparrow(inp, hard, verbose, workers=None):
+    """E15–E18: engine sparrow; None nếu thiếu spyrrow / lỗi / không ra lời giải (khi đó solve() chạy đường cũ với thời gian còn lại)."""
     try:
         import sparrow_engine
         log = {}
-        out = sparrow_engine.ladder(inp, hard - time.time() - 0.5, float(CFG_OVERRIDE.get("sp_start", 0.5)),
-                                    int(CFG_OVERRIDE.get("sp_workers", os.cpu_count() or 4)),
-                                    float(CFG_OVERRIDE.get("sp_sep", 1.02)), int(CFG_OVERRIDE.get("sp_seed", 0)), log,
-                                    str(CFG_OVERRIDE.get("sp_orient", "mrr4")))
+        sp_workers = int(CFG_OVERRIDE.get("sp_workers", workers if workers is not None else (os.cpu_count() or 4)))
+        opts = {}
+        for k_cfg, k_opt in (
+            ("sp_conc", "conc"),
+            ("sp_poly_simpl", "poly_simpl"),
+            ("sp_ws_free", "ws_free"),
+            ("sp_ws_frac", "ws_frac"),
+            ("sp_ws_exact", "ws_exact"),
+            ("sp_ws_et", "ws_et"),
+            ("sp_ws_sep1", "ws_sep1"),
+            ("sp_ws_sep2", "ws_sep2"),
+            ("sp_ws_e2_frac", "ws_e2_frac"),
+        ):
+            if k_cfg in CFG_OVERRIDE:
+                opts[k_opt] = CFG_OVERRIDE[k_cfg]
+        out = sparrow_engine.ladder(
+            inp,
+            hard - time.time() - 0.5,
+            float(CFG_OVERRIDE.get("sp_start", 0.5)),
+            sp_workers,
+            float(CFG_OVERRIDE.get("sp_sep", 1.02)),
+            int(CFG_OVERRIDE.get("sp_seed", 0)),
+            log,
+            str(CFG_OVERRIDE.get("sp_orient", "mrr4")),
+            opts=opts,
+        )
         if verbose:
             print("sparrow=" + json.dumps(log), file=sys.stderr)
         return out
@@ -663,9 +685,11 @@ def solve(inp, time_limit=100.0, verbose=False, workers=None, t_start=None, rese
     hard = t0 + time_limit - reserve  # coordinator dừng cứng tại đây
     deadline = hard - 1.0  # worker dừng mềm sớm hơn để kịp gửi kết quả
     if CFG_OVERRIDE.get("engine") == "sparrow":  # E15
-        out = _solve_sparrow(inp, hard, verbose)
+        out = _solve_sparrow(inp, hard, verbose, workers=workers)
         if out is not None:
             return out
+        if hard - time.time() < 2.0:  # không đủ thời gian khởi động pool dự phòng -> trả rỗng an toàn đúng hạn
+            return {"placements": []}
     if workers is None:
         workers = max(1, min(12, (os.cpu_count() or 2) // 2))
     results, log = [], []

@@ -2,7 +2,8 @@ const $ = (id) => document.getElementById(id);
 let current = null, solution = null, lastCheck = null;
 let colorMode = "set";
 const fmt = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 2 });
-const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const num = (x, d = 0) => { const v = Number(x); return Number.isFinite(v) ? v : d; };
 
 /* ---------- log & status ---------- */
 let logN = 0;
@@ -39,8 +40,8 @@ function fitView() {
 function applyVB() { const s = $("stage").querySelector("svg"); if (s && vb) s.setAttribute("viewBox", vb.join(" ")); }
 
 function drawSheet(inp, out) {
-  const L = inp.L, W = inp.W;
-  const rad = Object.fromEntries(inp.pieces.map((p) => [p.id, p.radius]));
+  const L = num(inp.L, 6000), W = num(inp.W, 1500);
+  const rad = Object.fromEntries(inp.pieces.map((p) => [p.id, num(p.radius, 0)]));
   const sw = L / 1500;
   let s = `<svg xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Sơ đồ cắt ${L} x ${W} mm">`;
   s += `<defs><pattern id="g" width="100" height="100" patternUnits="userSpaceOnUse"><path d="M100 0H0V100" fill="none" stroke="var(--grid)" stroke-width="${sw}"/></pattern></defs>`;
@@ -49,20 +50,22 @@ function drawSheet(inp, out) {
   let maxX = 0;
   for (const p of out?.placements || []) {
     const c = colorOf(p);
-    const st = `fill="${c}" fill-opacity=".78" stroke="${c}" stroke-width="${sw}" data-set="${p.set_id}" data-piece="${esc(p.piece_id)}"`;
-    if (p.vertices) {
-      for (const v of p.vertices) maxX = Math.max(maxX, v[0]);
-      s += `<polygon points="${p.vertices.map((v) => v[0].toFixed(2) + "," + v[1].toFixed(2)).join(" ")}" ${st}/>`;
-    } else {
-      maxX = Math.max(maxX, p.center[0] + rad[p.piece_id]);
-      s += `<circle cx="${p.center[0]}" cy="${p.center[1]}" r="${rad[p.piece_id]}" ${st}/>`;
+    const sid = esc(p.set_id);
+    const st = `fill="${c}" fill-opacity=".78" stroke="${c}" stroke-width="${sw}" data-set="${sid}" data-piece="${esc(p.piece_id)}"`;
+    if (Array.isArray(p.vertices)) {
+      const pts = p.vertices.map((v) => { const x = num(v[0]), y = num(v[1]); maxX = Math.max(maxX, x); return x.toFixed(2) + "," + y.toFixed(2); }).join(" ");
+      s += `<polygon points="${pts}" ${st}/>`;
+    } else if (Array.isArray(p.center)) {
+      const cx = num(p.center[0]), cy = num(p.center[1]), r = num(rad[p.piece_id], 0);
+      maxX = Math.max(maxX, cx + r);
+      s += `<circle cx="${cx}" cy="${cy}" r="${r}" ${st}/>`;
     }
   }
   s += `<rect width="${L}" height="${W}" fill="none" stroke="var(--muted)" stroke-width="${sw * 2}"/>`;
   if (maxX > 0) s += `<line x1="${maxX}" x2="${maxX}" y1="-20" y2="${W + 20}" stroke="var(--warn)" stroke-width="${sw * 1.5}" stroke-dasharray="${sw * 8} ${sw * 6}"/>`;
   s += "</g>";
   // rulers (not flipped)
-  for (let x = 0; x <= L; x += 500) s += `<text x="${x}" y="${W + L * 0.012}" font-size="${L * 0.008}" fill="var(--muted)" text-anchor="middle" font-family="Inter,sans-serif">${x}</text>`;
+  for (let x = 0; x <= L; x += 500) s += `<text x="${x}" y="${W + L * 0.012}" font-size="${L * 0.008}" fill="var(--muted)" text-anchor="middle" font-family="system-ui,sans-serif">${x}</text>`;
   s += "</svg>";
   $("stage").innerHTML = s;
   $("empty").style.display = "none";
@@ -98,9 +101,9 @@ viewer.addEventListener("pointermove", (e) => {
   const tip = $("tip");
   viewer.querySelectorAll(".hl").forEach((n) => { n.classList.remove("hl"); n.setAttribute("fill-opacity", ".78"); });
   if (!el) { tip.style.display = "none"; return; }
-  viewer.querySelectorAll(`[data-set="${el.dataset.set}"]`).forEach((n) => { n.classList.add("hl"); n.setAttribute("fill-opacity", "1"); });
+  viewer.querySelectorAll(`[data-set="${CSS.escape(el.dataset.set)}"]`).forEach((n) => { n.classList.add("hl"); n.setAttribute("fill-opacity", "1"); });
   const r = viewer.getBoundingClientRect();
-  tip.innerHTML = `Bộ #${el.dataset.set}<br>Mảnh ${esc(el.dataset.piece)}`;
+  tip.innerHTML = `Bộ #${esc(el.dataset.set)}<br>Mảnh ${esc(el.dataset.piece)}`;
   tip.style.display = "block"; tip.style.left = e.clientX - r.left + 14 + "px"; tip.style.top = e.clientY - r.top + 14 + "px";
 });
 viewer.addEventListener("pointerup", () => { drag = null; viewer.classList.remove("drag"); });
@@ -120,13 +123,14 @@ function drawPieces(inp) {
   $("pieces").innerHTML = inp.pieces.map((p, i) => {
     const c = PALETTE[i % PALETTE.length];
     let shape;
-    if (p.vertices) {
-      const xs = p.vertices.map((v) => v[0]), ys = p.vertices.map((v) => v[1]);
+    if (Array.isArray(p.vertices)) {
+      const pts = p.vertices.map((v) => [num(v[0]), num(v[1])]);
+      const xs = pts.map((v) => v[0]), ys = pts.map((v) => v[1]);
       const x0 = Math.min(...xs), y0 = Math.min(...ys), w = Math.max(...xs) - x0, h = Math.max(...ys) - y0;
-      const m = Math.max(w, h) * 0.08;
-      shape = `<svg viewBox="${x0 - m} ${-y0 - h - m} ${w + 2 * m} ${h + 2 * m}"><polygon transform="scale(1,-1)" points="${p.vertices.map((v) => v.join(",")).join(" ")}" fill="${c}" fill-opacity=".35" stroke="${c}" stroke-width="${Math.max(w, h) / 40}"/></svg>`;
+      const m = Math.max(w, h, 1) * 0.08;
+      shape = `<svg viewBox="${x0 - m} ${-y0 - h - m} ${w + 2 * m} ${h + 2 * m}"><polygon transform="scale(1,-1)" points="${pts.map((v) => v.join(",")).join(" ")}" fill="${c}" fill-opacity=".35" stroke="${c}" stroke-width="${Math.max(w, h, 1) / 40}"/></svg>`;
     } else shape = `<svg viewBox="-1.2 -1.2 2.4 2.4"><circle r="1" fill="${c}" fill-opacity=".35" stroke="${c}" stroke-width="0.06"/></svg>`;
-    return `<figure title="${esc(p.id)}">${shape}<figcaption>${esc(p.id)} ×${p.quantity}</figcaption></figure>`;
+    return `<figure title="${esc(p.id)}">${shape}<figcaption>${esc(p.id)} ×${esc(p.quantity)}</figcaption></figure>`;
   }).join("");
 }
 
@@ -143,7 +147,7 @@ function showCheck(c, seconds) {
   $("kValid").textContent = empty ? "Chưa xếp được" : c.valid ? "Hợp lệ" : "Không hợp lệ";
   $("kValid").className = c.valid && !empty ? "ok-t" : "bad-t";
   if (empty) log("Chưa xếp được bộ nào. Hãy tăng thời gian chạy rồi thử lại.", "err");
-  $("kErr").textContent = c.errors.length ? `${c.errors.length} lỗi, xem nhật ký` : "0 lỗi · checker chính thức";
+  $("kErr").textContent = c.errors.length ? `${c.errors.length} lỗi, xem nhật ký` : "0 lỗi · validator hình học";
   $("kN").textContent = c.n;
   const ub = c.set_area > 0 ? Math.floor((current.L * current.W) / c.set_area) : 0;
   $("kUb").textContent = `cận trên ${ub} · đạt ${ub ? fmt.format((c.n / ub) * 100) : 0}%`;
@@ -261,9 +265,10 @@ $("theme").onclick = () => { root.dataset.theme = root.dataset.theme === "dark" 
     const first = q.get("sample") || samples[0];
     $("sample").value = first;
     await loadSample(first);
-    if (q.get("sol")) {
+    const solParam = q.get("sol");
+    if (solParam && /^demo\/[\w.-]+\.json$/.test(solParam)) {
       try {
-        const out = await (await fetch(q.get("sol"))).json();
+        const out = await (await fetch(solParam)).json();
         const { check } = await api("/api/check", { input: current, output: out });
         solution = out; drawSheet(current, out); showCheck(check);
         $("download").disabled = $("svgdl").disabled = false;
