@@ -896,10 +896,15 @@ def _solve_sparrow(inp, hard, verbose, workers=None, fallback_box=None, ckpt_pat
             ("sp_ws_sep1", "ws_sep1"),
             ("sp_ws_sep2", "ws_sep2"),
             ("sp_ws_e2_frac", "ws_e2_frac"),
+            ("sp_slp_rescue", "slp_rescue"),
+            ("sp_slp_max_margin", "slp_max_margin"),
+            ("sp_slp_max_s", "slp_max_s"),
         ):
             if k_cfg in CFG_OVERRIDE:
                 opts[k_opt] = CFG_OVERRIDE[k_cfg]
         sp_hard = hard - 0.5
+        slp_active = bool(opts.get("slp_rescue")) and sparrow_engine._safe_nonneg_float(opts.get("slp_max_s"), 1.8) > 0.0
+        sp_rescue_dl = (recover_deadline - 0.25) if (recover_deadline is not None and slp_active) else None
         out = sparrow_engine.ladder(
             inp,
             max(0.0, sp_hard - time.monotonic()),
@@ -914,6 +919,7 @@ def _solve_sparrow(inp, hard, verbose, workers=None, fallback_box=None, ckpt_pat
             join_deadline=hard,
             ckpt_path=ckpt_path,
             ckpt_key=ckpt_key,
+            rescue_deadline=sp_rescue_dl,
         )
     except Exception as e:
         _safe_stderr(f"sparrow lỗi: {type(e).__name__}: {e}")

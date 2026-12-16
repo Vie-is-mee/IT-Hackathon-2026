@@ -421,8 +421,21 @@ def _make_cfg(secs_i, workers, sep, seed, cfg_extra, expl_frac=None, early_termi
     )
 
 
+def _safe_nonneg_float(val, default):
+    """Đọc tham số số thực không âm hữu hạn an toàn (MEDIUM-3): `None`/bool -> mặc định; NaN/Inf/âm -> 0.0."""
+    if val is None or isinstance(val, bool):
+        return float(default)
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return float(default)
+    if not math.isfinite(f) or f < 0.0:
+        return 0.0
+    return f
+
+
 def _run_with_pump(inst, cfg, n, L, W, sep, wall_reclaim, meta_local, conn, t0_parent, init_sol=None,
-                   on_solve_enter=None, meta_out=None):
+                   on_solve_enter=None, meta_out=None, near_margin=0.0):
     """Chạy `inst.solve()` với tách biệt hoàn toàn khóa trạng thái (`state_lock` chỉ chạm RAM, không bao giờ gọi IPC)
     và phát tin đơn chủ sở hữu: `pump()` tự phát trong lúc giải; luồng chính chỉ xả `pq.drain()` cuối và phát nghiệm
     sau khi `th.join()` xác nhận `pump()` đã dừng hẳn (nếu `pump()` quá hạn -> ném `_PumpIPCError`, không treo khóa)."""
@@ -432,6 +445,7 @@ def _run_with_pump(inst, cfg, n, L, W, sep, wall_reclaim, meta_local, conn, t0_p
     RT_CMPR_FEAS = spyrrow.ReportType.CmprFeas
     RT_FINAL = spyrrow.ReportType.Final
     FEAS_ENUMS = (RT_EXPL_FEAS, RT_CMPR_FEAS, RT_FINAL)
+    near_margin = _safe_nonneg_float(near_margin, 0.0)
 
     pq = spyrrow.ProgressQueue()
     done = threading.Event()
@@ -441,8 +455,10 @@ def _run_with_pump(inst, cfg, n, L, W, sep, wall_reclaim, meta_local, conn, t0_p
         "wbest_valid_h": float("inf"),
         "w_emitted": float("inf"),
         "wfeas": float("inf"),
+        "w_near_emitted": float("inf"),
         "last_prog_t": 0.0,
         "last_feas_t": 0.0,
+        "last_near_t": 0.0,
         "n_feas_events": 0,
         "first_expl_feas": None,
         "first_cmpr_feas": None,
@@ -487,6 +503,8 @@ def _run_with_pump(inst, cfg, n, L, W, sep, wall_reclaim, meta_local, conn, t0_p
         msgs = []
         if state["closed"]:
             return msgs
+        # MEDIUM-2: gộp tối đa 1 ứng viên `near` ngắn nhất trong cả batch `events` để tránh tràn pipe / drain_truncated
+        best_batch_near = None  # (w_val, sol_obj, is_fin, now_ts)
         for rt, sol in events:
             if rt not in FEAS_ENUMS:
                 continue
@@ -515,6 +533,9 @@ def _run_with_pump(inst, cfg, n, L, W, sep, wall_reclaim, meta_local, conn, t0_p
                         msgs.append(("prog", n, sx, _msg_meta_locked(is_final=is_fin)))
                     elif improved_native:
                         state["n_w_suppressed"] += 1
+                    if near_margin > 0.0 and sx <= L + near_margin and sx < state["w_near_emitted"] - 1e-4:
+                        if best_batch_near is None or sx < best_batch_near[0]:
+                            best_batch_near = (sx, sol, is_fin, now)
                 if sx <= L + 1e-6:
                     if is_fin or force_emit_feas or sx < state["wfeas"] - 1e-4 or now - state["last_feas_t"] >= 0.5:
                         state["wfeas"] = min(state["wfeas"], sx)
@@ -544,6 +565,9 @@ def _run_with_pump(inst, cfg, n, L, W, sep, wall_reclaim, meta_local, conn, t0_p
                     msgs.append(("prog", n, sw, _msg_meta_locked(is_final=is_fin)))
                 elif improved_native:
                     state["n_w_suppressed"] += 1
+                if near_margin > 0.0 and sw <= L + near_margin and sw < state["w_near_emitted"] - 1e-4:
+                    if best_batch_near is None or sw < best_batch_near[0]:
+                        best_batch_near = (sw, sol, is_fin, now)
             if sw <= L:
                 if is_fin or force_emit_feas or sw < state["wfeas"] - 1e-4 or now - state["last_feas_t"] >= 0.5:
                     state["wfeas"] = min(state["wfeas"], sw)
@@ -560,6 +584,22 @@ def _run_with_pump(inst, cfg, n, L, W, sep, wall_reclaim, meta_local, conn, t0_p
                     ))
                 elif improved_native:
                     state["n_w_suppressed"] += 1
+        if best_batch_near is not None:
+            bn_w, bn_sol, bn_fin, bn_now = best_batch_near
+            should_near = (
+                state["w_near_emitted"] == float("inf")
+                or bn_fin
+                or bn_w < state["w_near_emitted"] - 0.5
+                or ((force_emit_feas or (bn_now - state["last_near_t"] >= 1.0)) and bn_w < state["w_near_emitted"] - 0.05)
+            )
+            if should_near:
+                state["w_near_emitted"] = bn_w
+                state["last_near_t"] = bn_now
+                msgs.append((
+                    "near", n, bn_w,
+                    [(pi.id, pi.rotation, pi.translation) for pi in bn_sol.placed_items],
+                    _msg_meta_locked(is_final=bn_fin),
+                ))
         return msgs
 
     def _send_with_ts(m):
@@ -733,6 +773,7 @@ def _run_with_pump(inst, cfg, n, L, W, sep, wall_reclaim, meta_local, conn, t0_p
     # Pump đã dừng hẳn => tách bạch xây dựng kết quả cuối (`_SystemSolverError`, H1) với truyền tải (`_PumpIPCError`).
     try:
         final_msg = None
+        final_near_msg = None
         with state_lock:
             # M3: cập nhật `wbest_valid_h` TRƯỚC khi gọi `_msg_meta_locked()` để `native_min_w` phản ánh cả cải thiện cuối
             if wall_reclaim:
@@ -749,6 +790,13 @@ def _run_with_pump(inst, cfg, n, L, W, sep, wall_reclaim, meta_local, conn, t0_p
                         )
                     else:
                         final_msg = ("prog", n, state["wbest_valid_h"], fin_md)
+                        if near_margin > 0.0 and sx <= L + near_margin and sx < state["w_near_emitted"] - 1e-4:
+                            state["w_near_emitted"] = sx
+                            final_near_msg = (
+                                "near", n, sx,
+                                [(pi.id, pi.rotation, pi.translation) for pi in sol.placed_items],
+                                fin_md,
+                            )
                 elif math.isfinite(state["wbest_valid_h"]):
                     # M3 + L1: vẫn phát độ rộng lịch sử tốt nhất hợp lệ theo chiều cao nếu nghiệm trả về vượt biên W,
                     # nhưng KHÔNG gán `returned_sol_emitted=True` vì bản thân nghiệm trả về không được phát.
@@ -768,11 +816,20 @@ def _run_with_pump(inst, cfg, n, L, W, sep, wall_reclaim, meta_local, conn, t0_p
                     )
                 else:
                     final_msg = ("prog", n, state["wbest_valid_h"], fin_md)
+                    if near_margin > 0.0 and sw <= L + near_margin and sw < state["w_near_emitted"] - 1e-4:
+                        state["w_near_emitted"] = sw
+                        final_near_msg = (
+                            "near", n, sw,
+                            [(pi.id, pi.rotation, pi.translation) for pi in sol.placed_items],
+                            fin_md,
+                        )
                 best_h = state["wbest_valid_h"]
     except BaseException as ce:
         raise _SystemSolverError(f"final_build: {type(ce).__name__}: {ce}") from ce
 
     try:
+        if final_near_msg is not None:
+            _send_with_ts(final_near_msg)
         if final_msg is not None:
             _send_with_ts(final_msg)
         return sol, best_h, state
@@ -800,6 +857,12 @@ def _child(inp, n, step_deadline, t0_parent, workers, sep, seed, conn, orient="m
     ws_frac = float(opts.get("ws_frac", 0.65))
     ws_exact = bool(opts.get("ws_exact", False))
     ws_et = bool(opts.get("ws_et", False))
+    _slp_s_child = _safe_nonneg_float(opts.get("slp_max_s"), 1.8)
+    slp_near_margin = (
+        _safe_nonneg_float(opts.get("slp_max_margin"), 45.0)
+        if (bool(opts.get("slp_rescue", False)) and _slp_s_child > 0.0)
+        else 0.0
+    )
 
     cfg_extra = {}
     if conc is not None:
@@ -888,7 +951,7 @@ def _child(inp, n, step_deadline, t0_parent, workers, sep, seed, conn, orient="m
             cfg1 = _make_cfg(configured, workers, sep1, seed, cfg_extra, expl_frac=expl_frac, early_termination=early_term)
             _, eff_w, st = _run_with_pump(
                 inst1, cfg1, n, L, W, sep1, wall_reclaim, meta_local, conn, t0_parent,
-                on_solve_enter=_emit_solve_enter, meta_out=meta,
+                on_solve_enter=_emit_solve_enter, meta_out=meta, near_margin=slp_near_margin,
             )
             meta["solve_entered"] = st["native_solve_entered"]
             meta["solve_returned"] = st["native_solve_returned"]
@@ -902,7 +965,7 @@ def _child(inp, n, step_deadline, t0_parent, workers, sep, seed, conn, orient="m
         cfg1 = _make_cfg(t1, workers, sep1, seed, cfg_extra, expl_frac=expl_frac, early_termination=ws_et)
         sol1, eff_w1, st1 = _run_with_pump(
             inst1, cfg1, n, L, W, sep1, wall_reclaim, meta_local, conn, t0_parent,
-            on_solve_enter=_emit_solve_enter, meta_out=meta,
+            on_solve_enter=_emit_solve_enter, meta_out=meta, near_margin=slp_near_margin,
         )
         meta["solve_entered"] = st1["native_solve_entered"]
         meta["solve_returned"] = st1["native_solve_returned"]
@@ -936,7 +999,7 @@ def _child(inp, n, step_deadline, t0_parent, workers, sep, seed, conn, orient="m
             try:
                 _, eff_w2, st2 = _run_with_pump(
                     inst2, cfg2, n, L, W, sep2 if ws_exact else sep1, wall_reclaim, meta_local, conn, t0_parent,
-                    init_sol=sol1, meta_out=meta_p2,
+                    init_sol=sol1, meta_out=meta_p2, near_margin=slp_near_margin,
                 )
             finally:
                 if meta_p2.get("native_solve_s") is not None:
@@ -958,7 +1021,7 @@ def _child(inp, n, step_deadline, t0_parent, workers, sep, seed, conn, orient="m
                                   dict(poly_simpl_tolerance=None, narrow_concavity_cutoff=None), expl_frac=e2_frac)
                 _, eff_w2, st2b = _run_with_pump(
                     inst2b, cfg2b, n, L, W, sep2, wall_reclaim, meta_local, conn, t0_parent,
-                    init_sol=sol1, meta_out=meta_p2b,
+                    init_sol=sol1, meta_out=meta_p2b, near_margin=slp_near_margin,
                 )
                 n_feas_total += st2b["n_feas_events"]
             finally:
@@ -1373,9 +1436,49 @@ def _disk_ckpt_n(ckpt_path, ckpt_key=None):
     return n_s
 
 
+def _validate_and_checkpoint(validator_mod, inp, spec, out, expected_n, min_ckpt_n, eff_ckpt, ckpt_key):
+    """Kiểm định strict + tái kiểm định JSON làm tròn 9 chữ số + ghi checkpoint HMAC nguyên tử (dùng chung cho check & rescue)."""
+    rep = validator_mod.check(inp, out, spec)
+    valid = bool(rep["valid"])
+    n_s = int(rep["n_strict"])
+    verified_json = None
+    ckpt_written_n = 0
+    reval_err = None
+    if valid and n_s == expected_n:
+        last_exc = None
+        for maker in (lambda: _round_out_9(out), lambda: out):
+            try:
+                raw_s = json.dumps(maker(), allow_nan=False)
+                rep_s = validator_mod.check(inp, validator_mod.load_json_strict(raw_s), spec)
+                if rep_s["valid"] and int(rep_s["n_strict"]) == n_s:
+                    verified_json = raw_s
+                    break
+            except Exception as se:
+                last_exc = se
+                continue
+        if verified_json is None:
+            # Không ẩn lỗi tuần tự hóa/tái kiểm định (M1)
+            reval_err = f"serialized_revalidation_failed:{type(last_exc).__name__ if last_exc else 'invalid'}"
+        elif eff_ckpt:
+            disk_n = _disk_ckpt_n(eff_ckpt, ckpt_key=ckpt_key)
+            if disk_n is not None:
+                floor_n = max(int(min_ckpt_n or 0), disk_n)
+                if n_s > floor_n:
+                    try:
+                        body = f"{_ckpt_hmac(ckpt_key, verified_json)}\n{verified_json}" if ckpt_key else verified_json
+                        ctmp = f"{eff_ckpt}.tmp{os.getpid()}"
+                        with open(ctmp, "w", encoding="utf-8") as cf:
+                            cf.write(body)
+                        os.replace(ctmp, eff_ckpt)
+                        ckpt_written_n = n_s
+                    except Exception:
+                        pass
+    return valid, n_s, verified_json, ckpt_written_n, reval_err
+
+
 def _validator_proc(inp, req_r, res_w, ckpt_path=None, ckpt_key=None):
     """Tiến trình cô lập (kill cứng được ở mức HĐH) phục vụ toàn bộ tiền xử lý (`validate_input`, `upper_bound`,
-    oversized, MRR/Fraction) và kiểm định strict (`check`).
+    oversized, MRR/Fraction), kiểm định strict (`check`), và nén cứu gần đạt (`rescue`).
     - Giao thức xuất bản checkpoint tự phục hồi (H1): ghi `<HMAC-SHA256(ckpt_key, payload)>\\n<payload>` nguyên tử
       lên đĩa bằng khóa bí mật `ckpt_key` của riêng lần chạy, nên ngay cả khi tiến trình bị kill trước khi kịp gửi
       phản hồi qua pipe, `solver.dump()` vẫn xác thực mật mã và khôi phục trọn vẹn checkpoint trên đĩa.
@@ -1384,6 +1487,10 @@ def _validator_proc(inp, req_r, res_w, ckpt_path=None, ckpt_key=None):
         import validator
         spec = validator.validate_input(inp)
         ub_val = int(validator.upper_bound(spec))
+        vert_counts = {
+            pid: (4 if t["circle"] else len(t["verts"]))
+            for pid, t in spec["types"].items()
+        }
         res_w.send(("ready",))
         while True:
             try:
@@ -1393,6 +1500,12 @@ def _validator_proc(inp, req_r, res_w, ckpt_path=None, ckpt_key=None):
             if req is None:
                 break
             op = req[0]
+            if op == "warmup_slp":
+                try:
+                    import slp_rescue  # noqa: F401
+                except Exception:
+                    pass
+                continue
             if op == "prep":
                 _op, req_id, orient, sep, wall_reclaim, sym_dedup, compute_ub = req
                 try:
@@ -1417,47 +1530,79 @@ def _validator_proc(inp, req_r, res_w, ckpt_path=None, ckpt_key=None):
                 eff_ckpt = req_ckpt if req_ckpt is not None else ckpt_path
                 try:
                     out = build_output(inp, placed, anchor_origin=anchor_origin)
-                    rep = validator.check(inp, out, spec)
-                    valid = bool(rep["valid"])
-                    n_s = int(rep["n_strict"])
-                    verified_json = None
-                    ckpt_written_n = 0
-                    reval_err = None
-                    if valid and n_s == expected_n:
-                        last_exc = None
-                        for maker in (lambda: _round_out_9(out), lambda: out):
-                            try:
-                                raw_s = json.dumps(maker(), allow_nan=False)
-                                rep_s = validator.check(inp, validator.load_json_strict(raw_s), spec)
-                                if rep_s["valid"] and int(rep_s["n_strict"]) == n_s:
-                                    verified_json = raw_s
-                                    break
-                            except Exception as se:
-                                last_exc = se
-                                continue
-                        if verified_json is None:
-                            # Không ẩn lỗi tuần tự hóa/tái kiểm định (M1)
-                            reval_err = f"serialized_revalidation_failed:{type(last_exc).__name__ if last_exc else 'invalid'}"
-                        elif eff_ckpt:
-                            disk_n = _disk_ckpt_n(eff_ckpt, ckpt_key=ckpt_key)
-                            if disk_n is not None:
-                                floor_n = max(int(min_ckpt_n or 0), disk_n)
-                                if n_s > floor_n:
-                                    try:
-                                        body = f"{_ckpt_hmac(ckpt_key, verified_json)}\n{verified_json}" if ckpt_key else verified_json
-                                        ctmp = f"{eff_ckpt}.tmp{os.getpid()}"
-                                        with open(ctmp, "w", encoding="utf-8") as cf:
-                                            cf.write(body)
-                                        os.replace(ctmp, eff_ckpt)
-                                        ckpt_written_n = n_s
-                                    except Exception:
-                                        pass
+                    valid, n_s, verified_json, ckpt_written_n, reval_err = _validate_and_checkpoint(
+                        validator, inp, spec, out, expected_n, min_ckpt_n, eff_ckpt, ckpt_key,
+                    )
                     if reval_err is not None:
                         res_w.send(("check", req_id, False, 0, None, None, 0, reval_err))
                     else:
                         res_w.send(("check", req_id, valid, n_s, out if valid else None, verified_json, ckpt_written_n, None))
                 except Exception as e:
                     res_w.send(("check", req_id, False, 0, None, None, 0, f"{type(e).__name__}: {e}"))
+                continue
+
+            if op == "rescue":
+                _op, req_id, placed, expected_n, min_ckpt_n, req_ckpt, rescue_deadline_abs, slp_max_margin, slp_cap_s, slp_cap_frac = req
+                eff_ckpt = req_ckpt if req_ckpt is not None else ckpt_path
+                try:
+                    rdl_abs = float(rescue_deadline_abs)
+                    if time.monotonic() >= rdl_abs:
+                        res_w.send(("rescue", req_id, False, 0, None, None, 0, {"attempted": False, "rescued": False, "reason": "deadline_before_import"}, None))
+                        continue
+                    # Kiểm nhanh O(N) đúng đủ số lượng từng loại mảnh cho `expected_n` bộ trước khi chạy SLP/validator (LOW-R3-1: kiểm isinstance str)
+                    cnt_chk = {}
+                    bad_cnt = not isinstance(placed, (list, tuple)) or not placed or int(expected_n) <= 0
+                    if not bad_cnt:
+                        for it in placed:
+                            if not (isinstance(it, (tuple, list)) and len(it) == 3 and isinstance(it[0], str) and it[0] in spec["types"]):
+                                bad_cnt = True
+                                break
+                            cnt_chk[it[0]] = cnt_chk.get(it[0], 0) + 1
+                    if bad_cnt or any(cnt_chk.get(pid, 0) != int(expected_n) * int(t["qty"]) for pid, t in spec["types"].items()):
+                        res_w.send(("rescue", req_id, False, 0, None, None, 0, {"attempted": False, "rescued": False, "reason": "piece_count_mismatch"}, None))
+                        continue
+                    import slp_rescue
+                    now_r = time.monotonic()
+                    # HIGH-R2-2: không kẹp trần thấp 0,95s hay ép giảm `val_reserve` dưới chi phí kiểm định thật
+                    n_v = sum(vert_counts.get(it[0], 4) for it in placed if isinstance(it, (tuple, list)) and it) if placed else 0
+                    val_reserve = min(2.0, 0.18 + 0.0003 * (len(placed) if placed else 0) + 5e-6 * n_v)
+                    slp_dl = rdl_abs - val_reserve
+                    slp_avail = slp_dl - now_r
+                    if slp_avail <= 0.02:
+                        res_w.send(("rescue", req_id, False, 0, None, None, 0, {"attempted": False, "rescued": False, "reason": "no_budget_after_import"}, None))
+                        continue
+                    # HIGH-R3-2: khi có giai đoạn tiếp theo (`slp_cap_frac`), giới hạn mềm tính theo `slp_avail` THỰC TẾ
+                    # (sau trừ `val_reserve` + import), nhường >= 75% `slp_avail` cho `near_clean` hoặc bỏ qua ngay nếu quá chật!
+                    if slp_cap_frac is not None and math.isfinite(float(slp_cap_frac)) and 0.0 < float(slp_cap_frac) < 1.0:
+                        if slp_avail < 0.45:
+                            res_w.send(("rescue", req_id, False, 0, None, None, 0, {"attempted": False, "rescued": False, "reason": "skip_low_slp_avail"}, None))
+                            continue
+                        cap_lim = float(slp_cap_frac) * slp_avail
+                        if slp_cap_s is not None and math.isfinite(float(slp_cap_s)) and float(slp_cap_s) > 0.0:
+                            cap_lim = min(cap_lim, float(slp_cap_s))
+                        slp_dl = min(slp_dl, now_r + max(0.03, cap_lim))
+                    elif slp_cap_s is not None and math.isfinite(float(slp_cap_s)) and float(slp_cap_s) > 0.0:
+                        slp_dl = min(slp_dl, now_r + float(slp_cap_s))
+                    placed_r, r_diag = slp_rescue.rescue_near_miss(
+                        inp, placed, slp_dl, max_margin=float(slp_max_margin),
+                    )
+                    if placed_r is None:
+                        res_w.send(("rescue", req_id, False, 0, None, None, 0, r_diag, None))
+                        continue
+                    out = build_output(inp, placed_r, anchor_origin=True)
+                    valid, n_s, verified_json, ckpt_written_n, reval_err = _validate_and_checkpoint(
+                        validator, inp, spec, out, expected_n, min_ckpt_n, eff_ckpt, ckpt_key,
+                    )
+                    if reval_err is not None:
+                        r_diag = dict(r_diag or {}, rescued=False, reason=reval_err)
+                        res_w.send(("rescue", req_id, False, 0, None, None, 0, r_diag, reval_err))
+                    else:
+                        if not (valid and n_s == expected_n):
+                            r_diag = dict(r_diag or {}, rescued=False, reason="validator_rejected")
+                        res_w.send(("rescue", req_id, valid, n_s, out if valid else None, verified_json, ckpt_written_n, r_diag, None))
+                except Exception as e:
+                    err_diag = {"attempted": True, "rescued": False, "reason": f"exc:{type(e).__name__}"}
+                    res_w.send(("rescue", req_id, False, 0, None, None, 0, err_diag, f"{type(e).__name__}: {e}"))
     except BaseException:
         pass
     finally:
@@ -1482,10 +1627,21 @@ class _BoundedValidator:
         self._req_id = 0
         self._ready = False
         self._ckpt_n = 0
+        self._slp_warmed = False
 
     def reset_ckpt_floor(self):
         """Dùng cho harness E21 khi tái sử dụng tiến trình kiểm định giữa các nhánh ở cùng `n_target`."""
         self._ckpt_n = 0
+
+    def warmup_slp(self):
+        """Gửi lệnh nạp trước `slp_rescue` (scipy/HiGHS) phi-chặn trong lúc tiến trình con `sparrow` đang chạy."""
+        if self._slp_warmed or self._proc is None or not self._proc.is_alive() or self._req_w is None:
+            return
+        try:
+            self._req_w.send(("warmup_slp",))
+            self._slp_warmed = True
+        except Exception:
+            pass
 
     def start(self, deadline=None):
         self.close(join_deadline=time.monotonic(), force_kill=True)
@@ -1510,6 +1666,7 @@ class _BoundedValidator:
             self._req_w = req_w
             self._res_r = res_r
             self._ready = False
+            self._slp_warmed = False
             return True
         except Exception:
             for c in (req_w, res_r):
@@ -1652,8 +1809,44 @@ class _BoundedValidator:
             return "val_err", False, 0, None, None, cerr
         return "ok", bool(valid), int(n_strict), out, verified_json, None
 
+    def rescue(self, placed, rescue_deadline, expected_n, max_margin=45.0, allow_respawn=None, ckpt_path=None,
+               slp_cap_s=None, slp_cap_frac=None):
+        """Chạy Trans-SLP nén hậu xử lý trong tiến trình kiểm định cô lập có hạn cứng tuyệt đối `rescue_deadline`.
+        `slp_cap_s`/`slp_cap_frac` (tùy chọn) giới hạn mềm vòng lặp SLP theo thời gian khả dụng thực (`slp_avail`)."""
+        budget_s = max(0.0, float(rescue_deadline) - time.monotonic())
+        if budget_s < 0.15:
+            return "timeout", False, 0, None, None, {"attempted": False, "rescued": False, "reason": "no_budget"}, "rescue_no_budget"
+        self._req_id += 1
+        rid = self._req_id
+        min_floor = 0 if ckpt_path is not None else int(self._ckpt_n)
+        respawn = (budget_s >= 0.8) if allow_respawn is None else bool(allow_respawn)
+        eff_margin = _safe_nonneg_float(max_margin, 45.0)
+        eff_cap = _safe_nonneg_float(slp_cap_s, 0.0) if slp_cap_s is not None else None
+        if eff_cap is not None and eff_cap <= 0.0:
+            eff_cap = None
+        eff_frac = _safe_nonneg_float(slp_cap_frac, 0.0) if slp_cap_frac is not None else None
+        if eff_frac is not None and not (0.0 < eff_frac < 1.0):
+            eff_frac = None
+        st, reply, err = self._call(
+            ("rescue", rid, placed, int(expected_n), min_floor, ckpt_path, float(rescue_deadline), float(eff_margin), eff_cap, eff_frac),
+            "rescue", rid, rescue_deadline, allow_respawn=respawn,
+        )
+        if st == "timeout":
+            return "timeout", False, 0, None, None, {"attempted": True, "rescued": False, "reason": f"rescue_{err}"}, f"rescue_{err}"
+        if st != "ok":
+            return "error", False, 0, None, None, {"attempted": True, "rescued": False, "reason": f"rescue_{err}"}, f"rescue_{err}"
+        _op, _rid, valid, n_strict, out, verified_json, ckpt_written_n, r_diag, cerr = reply
+        if ckpt_path is None and ckpt_written_n and ckpt_written_n > self._ckpt_n:
+            self._ckpt_n = int(ckpt_written_n)
+        if time.monotonic() > rescue_deadline:
+            return "timeout", bool(valid), int(n_strict), None, verified_json, r_diag, "rescue_overtime"
+        if cerr is not None:
+            return "val_err", False, 0, None, None, r_diag, cerr
+        return "ok", bool(valid), int(n_strict), out, verified_json, r_diag, None
+
     def close(self, join_deadline=None, force_kill=False):
         self._ready = False
+        self._slp_warmed = False
         for c in (self._req_w, self._res_r):
             if c is not None:
                 try:
@@ -1704,7 +1897,7 @@ def _update_wmin(wmin, n, w_val, t_rel, wmin_raw=None):
 
 def _try_n(ctx, inp, spec, n, step_deadline, t0, workers, sep, seed, orient, opts, trace, wmin,
            attempts=None, hard_join_deadline=None, wmin_raw=None, strict_deadline=False, val_client=None,
-           ckpt_path=None, verified_json_box=None):
+           ckpt_path=None, verified_json_box=None, near_miss_box=None):
     """Chạy 1 tiến trình con sparrow cho đúng số bộ n tới step_deadline (đồng hồ monotonic).
     Kiểm định strict chạy qua `_BoundedValidator` cô lập có thể kill cứng đúng `val_cutoff`, bảo đảm
     KHÔNG bao giờ xuyên hạn cứng hay ăn vào ngân sách `reserve`.
@@ -1799,6 +1992,11 @@ def _try_n(ctx, inp, spec, n, step_deadline, t0, workers, sep, seed, orient, opt
     reader_th = None
     reader_started = False
     status, best_out, best_w, err_msg = STATUS_DEADLINE, None, None, None
+    # HIGH-3: tách biệt hoàn toàn 3 kênh ứng viên cứu (`near_clean`, `invalid_feas`, `uneval_feas`)
+    # để 1 ứng viên `feas` lỗi nghiêm trọng (w <= L) KHÔNG BAO GIỜ ghi đè ứng viên `near` sạch (w > L)!
+    best_near_clean = None
+    best_invalid_feas = None
+    best_uneval_feas = None
     saw_invalid = False
     saw_val_error = False
     saw_unevaluated_feas = False
@@ -1941,6 +2139,24 @@ def _try_n(ctx, inp, spec, n, step_deadline, t0, workers, sep, seed, orient, opt
             att["kill_reason"] = f"reader_start:{type(e).__name__}"
             return status, best_out, best_w, err_msg
 
+        # HIGH-2: KHÔNG gọi warmup_slp tại t=0 (sẽ chặn `val_client.check()` ~1,2s trên các bước chấp nhận nhanh).
+        # Chỉ nạp trễ trong vòng lặp chính khi bước đã chạy >= 3s HOẶC nhận `near` đầu tiên và vẫn còn >= 4s trước hạn!
+        warmed_this_step = False
+
+        def _maybe_warmup_slp(force_now=False):
+            nonlocal warmed_this_step
+            if warmed_this_step or not opts_eff.get("slp_rescue") or val_client is None:
+                return
+            if _safe_nonneg_float(opts_eff.get("slp_max_s"), 1.8) <= 0.0:
+                return
+            now_w = time.monotonic()
+            # LOW-4: đối chiếu trực tiếp với `val_cutoff` (nhỏ hơn hoặc bằng `step_deadline`)
+            if (val_cutoff - now_w) < 4.0:
+                return
+            if force_now or (now_w - t_try_start) >= 3.0:
+                val_client.warmup_slp()
+                warmed_this_step = True
+
         while time.monotonic() < step_deadline:
             rem_wait = step_deadline - time.monotonic()
             if rem_wait <= 0.0:
@@ -1948,6 +2164,7 @@ def _try_n(ctx, inp, spec, n, step_deadline, t0, workers, sep, seed, orient, opt
             try:
                 ev_kind, payload, t_recv = local_q.get(timeout=min(0.25, rem_wait))
             except queue.Empty:
+                _maybe_warmup_slp(force_now=False)
                 if not pr.is_alive() and not reader_th.is_alive():
                     status = STATUS_IPC_ERROR
                     att["kill_reason"] = "child_exited_silently"
@@ -1987,6 +2204,17 @@ def _try_n(ctx, inp, spec, n, step_deadline, t0, workers, sep, seed, orient, opt
             if kind == "prog":
                 _merge_meta(payload[3])
                 _record_w(float(payload[2]), t_recv)
+                _maybe_warmup_slp(force_now=False)
+                continue
+            if kind == "near":
+                w_near = float(payload[2])
+                placed_near = payload[3]
+                if len(payload) >= 5 and isinstance(payload[4], dict):
+                    _merge_meta(payload[4])
+                _record_w(w_near, t_recv)
+                if math.isfinite(w_near) and placed_near and (best_near_clean is None or w_near < best_near_clean[0]):
+                    best_near_clean = (w_near, placed_near)
+                _maybe_warmup_slp(force_now=True)
                 continue
             if kind == "err":
                 err_status = payload[2] if len(payload) >= 5 else STATUS_SYSTEM_ERROR
@@ -2020,6 +2248,8 @@ def _try_n(ctx, inp, spec, n, step_deadline, t0, workers, sep, seed, orient, opt
                 now_guard = time.monotonic()
                 if now_guard >= step_deadline or now_guard >= val_cutoff:
                     saw_unevaluated_feas = True
+                    if near_miss_box is not None and math.isfinite(w_val) and placed and (best_uneval_feas is None or w_val < best_uneval_feas[0]):
+                        best_uneval_feas = (w_val, placed)
                     # M1: ghi nhận mốc timeout thực tế (`now_guard`), không lùi về mốc nhận ứng viên `t_recv`
                     if t_first_timeout_lock_main is None or now_guard < t_first_timeout_lock_main:
                         t_first_timeout_lock_main = now_guard
@@ -2058,6 +2288,8 @@ def _try_n(ctx, inp, spec, n, step_deadline, t0, workers, sep, seed, orient, opt
                     else:
                         att["val_timeout_unknown"] = True
                         att["kill_reason"] = str(v_err or "val_hard_timeout")
+                        if near_miss_box is not None and math.isfinite(w_val) and placed and (best_uneval_feas is None or w_val < best_uneval_feas[0]):
+                            best_uneval_feas = (w_val, placed)
                     break
                 if v_st == "error":
                     # H3: sập tiến trình kiểm định SAU khi nhận ứng viên là lỗi kiểm định phụ thuộc ứng viên
@@ -2115,6 +2347,8 @@ def _try_n(ctx, inp, spec, n, step_deadline, t0, workers, sep, seed, orient, opt
                     break
                 saw_invalid = True
                 att["n_invalid_rejected"] += 1
+                if near_miss_box is not None and math.isfinite(w_val) and placed and (best_invalid_feas is None or w_val < best_invalid_feas[0]):
+                    best_invalid_feas = (w_val, placed)
                 continue
             if kind == "end":
                 w_val = float(payload[2])
@@ -2176,13 +2410,24 @@ def _try_n(ctx, inp, spec, n, step_deadline, t0, workers, sep, seed, orient, opt
             elif kind == "prog":
                 _merge_meta(payload[3])
                 _record_w(float(payload[2]), t_recv)
+            elif kind == "near":
+                w_near = float(payload[2])
+                placed_near = payload[3]
+                if len(payload) >= 5 and isinstance(payload[4], dict):
+                    _merge_meta(payload[4])
+                _record_w(w_near, t_recv)
+                if math.isfinite(w_near) and placed_near and (best_near_clean is None or w_near < best_near_clean[0]):
+                    best_near_clean = (w_near, placed_near)
             elif kind == "feas":
                 if len(payload) >= 5 and isinstance(payload[4], dict):
                     _merge_meta(payload[4])
                     if payload[4].get("feas_emitted_t") is not None:
                         att["last_feas_emitted_t"] = payload[4].get("feas_emitted_t")
                 att["last_feas_received_raw"] = t_rel
-                _record_w(float(payload[2]), t_recv)
+                w_f_pre = float(payload[2])
+                _record_w(w_f_pre, t_recv)
+                if near_miss_box is not None and math.isfinite(w_f_pre) and payload[3] and (best_uneval_feas is None or w_f_pre < best_uneval_feas[0]):
+                    best_uneval_feas = (w_f_pre, payload[3])
                 # M1/M2: đồng bộ điều kiện `t_recv <= step_deadline` giữa cả 2 vòng xả; mốc khóa timeout là `step_deadline`
                 if t_recv <= step_deadline:
                     saw_unevaluated_feas = True
@@ -2307,7 +2552,7 @@ def _try_n(ctx, inp, spec, n, step_deadline, t0, workers, sep, seed, orient, opt
         fin_drain_dl = hard_join_deadline if hard_join_deadline is not None else (decision_end + 0.35)
 
         def _drain_final_queue():
-            nonlocal status, err_msg, saw_unevaluated_feas
+            nonlocal status, err_msg, saw_unevaluated_feas, best_near_clean, best_uneval_feas
             nonlocal pipe_saw_terminal_msg, pipe_saw_eof, pipe_saw_prekill_ipc_err, pipe_saw_postkill_ipc_err
             nonlocal t_first_prekill_ipc, t_first_timeout_lock
             timeout_locked = (t_first_timeout_lock is not None)
@@ -2344,13 +2589,24 @@ def _try_n(ctx, inp, spec, n, step_deadline, t0, workers, sep, seed, orient, opt
                 elif dkind == "prog":
                     _merge_meta(payload[3])
                     _record_w(float(payload[2]), t_recv)
+                elif dkind == "near":
+                    w_near = float(payload[2])
+                    placed_near = payload[3]
+                    if len(payload) >= 5 and isinstance(payload[4], dict):
+                        _merge_meta(payload[4])
+                    _record_w(w_near, t_recv)
+                    if status != STATUS_ACCEPTED and math.isfinite(w_near) and placed_near and (best_near_clean is None or w_near < best_near_clean[0]):
+                        best_near_clean = (w_near, placed_near)
                 elif dkind == "feas":
                     if len(payload) >= 5 and isinstance(payload[4], dict):
                         _merge_meta(payload[4])
                         if payload[4].get("feas_emitted_t") is not None:
                             att["last_feas_emitted_t"] = payload[4].get("feas_emitted_t")
                     att["last_feas_received_raw"] = t_rel_d
-                    _record_w(float(payload[2]), t_recv)
+                    w_f_fin = float(payload[2])
+                    _record_w(w_f_fin, t_recv)
+                    if status != STATUS_ACCEPTED and near_miss_box is not None and math.isfinite(w_f_fin) and payload[3] and (best_uneval_feas is None or w_f_fin < best_uneval_feas[0]):
+                        best_uneval_feas = (w_f_fin, payload[3])
                     # M1: chỉ khóa ưu tiên timeout cho ứng viên nhận TRƯỚC hạn (`t_recv <= step_deadline`)
                     # để bản tin trễ sau hạn không che lấp lỗi IPC xảy ra trước hạn theo thứ tự thời gian!
                     if status != STATUS_ACCEPTED and t_recv <= step_deadline:
@@ -2522,6 +2778,17 @@ def _try_n(ctx, inp, spec, n, step_deadline, t0, workers, sep, seed, orient, opt
                 else:
                     att["native_exposure_s"] = round(max_exp_w, 3)
         att["status"] = status
+        if near_miss_box is not None and status != STATUS_ACCEPTED:
+            near_miss_box["n"] = n
+            near_miss_box["late_valid"] = bool(att["late_valid"])
+            if best_near_clean is not None:
+                near_miss_box["near_clean"] = best_near_clean
+                near_miss_box["w"] = best_near_clean[0]
+                near_miss_box["placed"] = best_near_clean[1]
+            if best_invalid_feas is not None:
+                near_miss_box["invalid_feas"] = best_invalid_feas
+            if best_uneval_feas is not None:
+                near_miss_box["uneval_feas"] = best_uneval_feas
         if attempts is not None:
             attempts.append(att)
 
@@ -2541,7 +2808,7 @@ def _norm_status(st):
 
 
 def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, orient="mrr4", opts=None,
-           hard_deadline=None, join_deadline=None, ckpt_path=None, ckpt_key=None):
+           hard_deadline=None, join_deadline=None, ckpt_path=None, ckpt_key=None, rescue_deadline=None):
     t0 = time.monotonic()
     deadline = hard_deadline if hard_deadline is not None else (t0 + float(budget))
     import spyrrow  # noqa: F401 — fail sớm trong ~1 ms nếu thiếu thư viện để nhường trọn ngân sách cho C1
@@ -2554,6 +2821,10 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
     probe_cap_frac = float(opts.get("probe_cap_frac", 0.15))
     jump_cap_frac = float(opts.get("jump_cap_frac", 0.25))
     soft_ceil = bool(opts.get("soft_ceil", True))
+    slp_max_margin = _safe_nonneg_float(opts.get("slp_max_margin"), 45.0)
+    slp_max_s = _safe_nonneg_float(opts.get("slp_max_s"), 1.8)
+    # LOW-3: nếu `slp_max_s <= 0` (hoặc NaN/Inf/âm) -> tắt hẳn `slp_enabled` để không phát `near` hay gọi `warmup_slp`
+    slp_enabled = bool(opts.get("slp_rescue", False)) and (slp_max_s > 0.0)
 
     # Kiểm trần số đỉnh O(P) TRƯỚC bất kỳ thao tác GEOS/validate_input nào (M1)
     total_verts = sum(len(p["vertices"]) for p in inp["pieces"] if "vertices" in p)
@@ -2601,6 +2872,7 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
     attempt_id = 0
     last_failed_n = None
     hard_join_dl = join_deadline if join_deadline is not None else (deadline + 0.5)
+    eff_rescue_dl = rescue_deadline if rescue_deadline is not None else (hard_join_dl - 0.10)
 
     prepped_cache = {}
     prev_incumbent = None
@@ -2659,7 +2931,7 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
                 log.update(ub=ub, max_n=max_n, skipped=f"max_n={max_n} < 0.5*ub ({int(0.5 * ub)}*{per_set} > {MAX_ITEMS})")
             return None
 
-        def _safe_try(n_val, step_dl, step_opts):
+        def _safe_try(n_val, step_dl, step_opts, nm_box=None):
             nonlocal attempt_id
             attempt_id += 1
             step_seed = _attempt_seed(seed, attempt_id, n_val, eff_orient)
@@ -2685,6 +2957,7 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
                         ctx, inp, spec, n_val, step_dl, t0, workers, sep, step_seed,
                         eff_orient, run_opts, trace, wmin, attempts=attempts, hard_join_deadline=hard_join_dl,
                         wmin_raw=wmin_raw, val_client=val_client, verified_json_box=verified_json_box,
+                        near_miss_box=nm_box,
                     )
                 else:
                     raw = _try_n(
@@ -2699,6 +2972,139 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
                 attempts.append(dict(n=n_val, status=STATUS_IPC_ERROR, kill_reason=f"coordinator_exc:{type(e).__name__}"))
                 return STATUS_IPC_ERROR, None, None, err_s
 
+        def _try_slp_rescue(n_val, nm_box, max_dl):
+            if not (slp_enabled and val_client is not None and nm_box and slp_max_s > 0.0):
+                return None
+            if nm_box.get("n") != n_val:
+                return None
+            # MEDIUM-1: không lãng phí thời gian cứu hay ghi đè khi n_val đã được xác minh hợp lệ (`late_valid` / `verified_json_box`)
+            if int(verified_json_box.get("n", 0)) >= n_val or nm_box.get("late_valid") or (attempts and attempts[-1].get("late_valid")):
+                return None
+
+            uneval_cand = nm_box.get("uneval_feas")
+            invalid_cand = nm_box.get("invalid_feas")
+            near_cand = nm_box.get("near_clean")
+            if near_cand is None and nm_box.get("placed") is not None and math.isfinite(float(nm_box.get("w", float("inf")))):
+                near_cand = (float(nm_box["w"]), nm_box["placed"])
+            if near_cand is not None:
+                w_nc = float(near_cand[0])
+                if not math.isfinite(w_nc) or w_nc > L + slp_max_margin or not near_cand[1]:
+                    near_cand = None
+            if invalid_cand is not None:
+                w_ic = float(invalid_cand[0])
+                if not math.isfinite(w_ic) or w_ic > L + slp_max_margin or not invalid_cand[1]:
+                    invalid_cand = None
+            if uneval_cand is not None:
+                w_uc = float(uneval_cand[0])
+                if not math.isfinite(w_uc) or not uneval_cand[1]:
+                    uneval_cand = None
+            if uneval_cand is None and invalid_cand is None and near_cand is None:
+                return None
+
+            overall_dl = min(float(max_dl), time.monotonic() + slp_max_s)
+            if overall_dl - time.monotonic() < 0.35:
+                if attempts:
+                    attempts[-1]["slp_rescue"] = {"attempted": False, "rescued": False, "reason": "insufficient_budget"}
+                return None
+
+            last_diag = None
+            last_st = None
+
+            # HIGH-R2-1: KHÔNG dùng sub-deadline kill cứng ngắn giữa các giai đoạn (sẽ giết tiến trình kiểm định đang ấm
+            # và làm chết luôn giai đoạn tiếp theo). Toàn bộ 3 giai đoạn dùng chung hạn kill cứng `overall_dl`;
+            # riêng giai đoạn 2 (`invalid_feas`) dùng giới hạn mềm `slp_cap_s` bên trong SLP khi còn `near_clean`!
+
+            # Ưu tiên 1: kiểm định nhanh ứng viên `feas` chưa kịp đánh giá tại step_deadline
+            if uneval_cand is not None and overall_dl - time.monotonic() >= 0.25:
+                w_u, placed_u = uneval_cand
+                v_st, v_valid, v_n, v_out, v_json, v_err = val_client.check(
+                    placed_u, wall_reclaim, overall_dl, expected_n=n_val, allow_respawn=True,
+                )
+                if v_valid and v_n == n_val and v_json is not None and n_val > int(verified_json_box.get("n", 0)):
+                    verified_json_box["n"] = n_val
+                    verified_json_box["json"] = v_json
+                if v_st == "ok" and v_valid and v_n == n_val and v_out is not None:
+                    u_diag = {"attempted": True, "rescued": True, "reason": "uneval_feas_validated", "sx0": round(w_u, 3), "sx1": round(w_u, 3)}
+                    if attempts:
+                        attempts[-1]["slp_rescue"] = u_diag
+                        attempts[-1]["slp_rescue_status"] = "ok"
+                    trace.append((n_val, round(time.monotonic() - t0, 1), round(w_u, 2), "uneval_feas_ok"))
+                    return v_out, w_u
+                if v_valid and v_n == n_val:
+                    u_diag = {"attempted": True, "rescued": True, "reason": "uneval_feas_overtime_valid", "sx0": round(w_u, 3), "sx1": round(w_u, 3)}
+                    if attempts:
+                        attempts[-1]["slp_rescue"] = u_diag
+                        attempts[-1]["slp_rescue_status"] = v_st
+                    trace.append((n_val, round(time.monotonic() - t0, 1), round(w_u, 2), "uneval_feas_overtime_valid"))
+                    return None
+                u_tag = v_err or ("invalid" if v_st == "ok" else v_st)
+                last_diag = {"attempted": True, "rescued": False, "reason": f"uneval_feas_{u_tag}", "sx0": round(w_u, 3)}
+                last_st = v_st
+                if v_st == "ok" and not v_valid:
+                    if w_u <= L + slp_max_margin and (invalid_cand is None or w_u < float(invalid_cand[0])):
+                        invalid_cand = (w_u, placed_u)
+
+            # Ưu tiên 2: sửa vi phạm vi mô trên `invalid_feas` với giới hạn mềm theo `slp_avail` thực (HIGH-R3-2)
+            # khi còn `near_clean` (nhường >= 75% `slp_avail` cho giai đoạn 3 và giữ tiến trình kiểm định sống + ấm!)
+            if invalid_cand is not None and overall_dl - time.monotonic() >= 0.25:
+                w_inv, placed_inv = invalid_cand
+                soft_cap = 0.45 if near_cand is not None else None
+                soft_frac = 0.25 if near_cand is not None else None
+                r_st, r_valid, r_n, r_out, r_json, r_diag, _r_err = val_client.rescue(
+                    placed_inv, overall_dl, expected_n=n_val, max_margin=slp_max_margin,
+                    slp_cap_s=soft_cap, slp_cap_frac=soft_frac,
+                )
+                last_diag, last_st = r_diag, r_st
+                if r_valid and r_n == n_val and r_json is not None and n_val > int(verified_json_box.get("n", 0)):
+                    verified_json_box["n"] = n_val
+                    verified_json_box["json"] = r_json
+                if r_st == "ok" and r_valid and r_n == n_val and r_out is not None:
+                    r_w = float((r_diag or {}).get("sx1") or L)
+                    if attempts:
+                        attempts[-1]["slp_rescue"] = r_diag
+                        attempts[-1]["slp_rescue_status"] = r_st
+                    trace.append((n_val, round(time.monotonic() - t0, 1), round(r_w, 2), "slp_rescue_repair_ok"))
+                    return r_out, r_w
+                if r_valid and r_n == n_val:
+                    if attempts:
+                        attempts[-1]["slp_rescue"] = dict(r_diag or {}, reason="slp_rescue_overtime_valid")
+                        attempts[-1]["slp_rescue_status"] = r_st
+                    trace.append((n_val, round(time.monotonic() - t0, 1), round(w_inv, 2), "slp_rescue_overtime_valid"))
+                    return None
+
+            # Ưu tiên 3: nén ứng viên `near_clean` sạch khoảng cách với toàn bộ phần ngân sách còn lại
+            if near_cand is not None and overall_dl - time.monotonic() >= 0.25:
+                w_nm, placed_nm = near_cand
+                r_st, r_valid, r_n, r_out, r_json, r_diag, _r_err = val_client.rescue(
+                    placed_nm, overall_dl, expected_n=n_val, max_margin=slp_max_margin,
+                )
+                last_diag, last_st = r_diag, r_st
+                if r_valid and r_n == n_val and r_json is not None and n_val > int(verified_json_box.get("n", 0)):
+                    verified_json_box["n"] = n_val
+                    verified_json_box["json"] = r_json
+                if r_st == "ok" and r_valid and r_n == n_val and r_out is not None:
+                    r_w = float((r_diag or {}).get("sx1") or L)
+                    if attempts:
+                        attempts[-1]["slp_rescue"] = r_diag
+                        attempts[-1]["slp_rescue_status"] = r_st
+                    trace.append((n_val, round(time.monotonic() - t0, 1), round(r_w, 2), "slp_rescue_ok"))
+                    return r_out, r_w
+                if r_valid and r_n == n_val:
+                    # MEDIUM-R2-2 & LOW-R3-2: đồng nhất reason & trace tag `slp_rescue_overtime_valid`
+                    if attempts:
+                        attempts[-1]["slp_rescue"] = dict(r_diag or {}, reason="slp_rescue_overtime_valid")
+                        attempts[-1]["slp_rescue_status"] = r_st
+                    trace.append((n_val, round(time.monotonic() - t0, 1), round(w_nm, 2), "slp_rescue_overtime_valid"))
+                    return None
+
+            if attempts and last_diag is not None:
+                attempts[-1]["slp_rescue"] = last_diag
+                attempts[-1]["slp_rescue_status"] = last_st
+            reason_tag = (last_diag or {}).get("reason") or last_st or "no_candidate"
+            w_log = float(near_cand[0]) if near_cand is not None else float((invalid_cand or uneval_cand)[0])
+            trace.append((n_val, round(time.monotonic() - t0, 1), round(w_log, 2), f"slp_rescue_miss:{str(reason_tag)[:40]}"))
+            return None
+
         # --- Pha A: tìm nghiệm hợp lệ đầu tiên lo >= 1 ---
         n = max(1, min(max_n, int(start_frac * ub)))
         n_half = max(1, min(max_n, int(0.5 * ub)))
@@ -2708,8 +3114,13 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
         while lo == 0 and time.monotonic() < deadline - 1.5:
             rem = deadline - time.monotonic()
             cap = min(rem, max(10.0, probe_cap_frac * rem)) if n > 1 else min(rem, max(12.0, 0.40 * rem))
-            probe_opts = dict(opts, ws_free=False, finish_pad=min(float(opts.get("finish_pad", 0.0)), 1.0))
-            st, out, w_ok, err = _safe_try(n, min(deadline, time.monotonic() + cap), probe_opts)
+            want_nm_a = bool(slp_enabled and n == 1)
+            probe_opts = dict(
+                opts, ws_free=False, finish_pad=min(float(opts.get("finish_pad", 0.0)), 1.0),
+                slp_rescue=want_nm_a,
+            )
+            nm_box_a = {} if want_nm_a else None
+            st, out, w_ok, err = _safe_try(n, min(deadline, time.monotonic() + cap), probe_opts, nm_box=nm_box_a)
             if st == STATUS_ACCEPTED:
                 lo, last_w = n, w_ok
                 # L1: dùng mốc `final_received_raw` tại thời điểm chấp nhận thay vì thời gian sau teardown
@@ -2717,6 +3128,13 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
                 t_acc = round(acc_t if acc_t is not None else (time.monotonic() - t0), 3)
                 incumbent = (n, out, w_ok, t_acc, attempt_id)
                 break
+            if want_nm_a and st in (STATUS_DEADLINE, STATUS_COMPLETED_MISS, STATUS_INVALID):
+                rescued_a = _try_slp_rescue(1, nm_box_a, max(deadline, eff_rescue_dl))
+                if rescued_a is not None:
+                    r_out, r_w = rescued_a
+                    lo, last_w = 1, r_w
+                    incumbent = (1, r_out, r_w, round(time.monotonic() - t0, 3), attempt_id)
+                    break
             if st == STATUS_NATIVE_ERROR:
                 if eff_orient != "free":
                     eff_orient = "free"
@@ -2786,12 +3204,17 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
                 if is_frontier:
                     step_dl = deadline
                     step_opts = opts
+                    nm_box_b = {} if slp_enabled else None
                 else:
                     cap = min(rem, max(10.0, jump_cap_frac * rem))
                     step_dl = min(deadline, time.monotonic() + cap)
-                    step_opts = dict(opts, ws_free=False, finish_pad=min(float(opts.get("finish_pad", 0.0)), 1.0))
+                    step_opts = dict(
+                        opts, ws_free=False, finish_pad=min(float(opts.get("finish_pad", 0.0)), 1.0),
+                        slp_rescue=False,
+                    )
+                    nm_box_b = None
 
-                st, out, w_ok, err = _safe_try(n_try, step_dl, step_opts)
+                st, out, w_ok, err = _safe_try(n_try, step_dl, step_opts, nm_box=nm_box_b)
                 if st == STATUS_ACCEPTED:
                     prev_incumbent = incumbent
                     lo = n_try
@@ -2813,6 +3236,18 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
                     last_failed_n = n_try
                     break
                 if is_frontier:
+                    if slp_enabled and st in (STATUS_DEADLINE, STATUS_COMPLETED_MISS, STATUS_INVALID):
+                        rescued_b = _try_slp_rescue(n_try, nm_box_b, eff_rescue_dl)
+                        if rescued_b is not None:
+                            r_out, r_w = rescued_b
+                            prev_incumbent = incumbent
+                            lo = n_try
+                            last_w = r_w
+                            incumbent = (n_try, r_out, r_w, round(time.monotonic() - t0, 3), attempt_id)
+                            consec_overshoots = 0
+                            if jump_ceiling is not None and lo >= jump_ceiling:
+                                jump_ceiling, ceil_wmin = None, None
+                            continue
                     last_failed_n = n_try
                     break
                 jump_ceiling = n_try
@@ -2851,7 +3286,8 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
             except Exception:
                 pass
         if val_client is not None:
-            val_client.close(join_deadline=hard_join_dl)
+            close_dl = max(hard_join_dl, eff_rescue_dl + 0.10) if slp_enabled else hard_join_dl
+            val_client.close(join_deadline=close_dl)
 
 
 _TRY_N_ORIG = _try_n
