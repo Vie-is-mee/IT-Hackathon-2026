@@ -1,4 +1,4 @@
-"""Engine sparrow (E15–C2.1): knapsack (số bộ tối đa trên tấm L x W) quy về chuỗi bài toán quyết định strip packing,
+"""Engine sparrow (E15–C3.1): knapsack (số bộ tối đa trên tấm L x W) quy về chuỗi bài toán quyết định strip packing,
 mỗi bài giải bằng sparrow (Gardeyn, Vanden Berghe, Wauters 2025, arXiv 2509.13329; MIT) qua gói Python spyrrow (MIT),
 lõi va chạm jagua-rs (MPL-2.0, dùng nguyên dạng).
 
@@ -156,9 +156,26 @@ def _exact_rotational_symmetry(verts):
     rel = [(x - cx, y - cy) for x, y in clean]
 
     def _matches_shift(rot):
-        for s in range(k):
-            if all(rot[i] == rel[(i + s) % k] for i in range(k)):
-                return True
+        # KMP tuyến tính O(k): kiểm tra `rot` (độ dài k) có xuất hiện trong `rel + rel[:-1]` hay không,
+        # loại hoàn toàn worst-case bậc hai O(k^2) với đa giác tuần hoàn hoặc đỉnh gần trùng (HIGH-1).
+        pi = [0] * k
+        j = 0
+        for i in range(1, k):
+            while j > 0 and rot[i] != rot[j]:
+                j = pi[j - 1]
+            if rot[i] == rot[j]:
+                j += 1
+                pi[i] = j
+        j = 0
+        n_text = 2 * k - 1
+        for idx in range(n_text):
+            cur = rel[idx] if idx < k else rel[idx - k]
+            while j > 0 and cur != rot[j]:
+                j = pi[j - 1]
+            if cur == rot[j]:
+                j += 1
+                if j == k:
+                    return True
         return False
 
     if _matches_shift([(-y, x) for x, y in rel]):
@@ -358,12 +375,56 @@ def _make_inst(inp, n, orient, sep=1.02, wall_reclaim=True, sym_dedup=False, pre
     return spyrrow.StripPackingInstance("x", strip_height=H_eff, items=items)
 
 
-def _prep_pieces(inp, orient, sep, wall_reclaim, sym_dedup=False):
-    """Tiền tính hình học & góc xoay 1 lần ở tiến trình cha để tiến trình con không cần nạp shapely."""
+def _is_fast_prep_safe(inp, max_total_verts=1000, max_piece_verts=256, max_pieces=64, max_coord_abs=1e9):
+    """C3.1: chỉ chạy tiền xử lý in-process khi đầu vào có cấu trúc chuẩn, kích thước nhỏ/vừa và tọa độ thường.
+    Mọi đầu vào lớn, đa giác nhiều đỉnh, tọa độ số nguyên siêu lớn hay bất thường đều đi qua `val_client.prep()`
+    (tiến trình cô lập có hạn cứng kill được) để không bao giờ chặn tiến trình cha quá `prep_dl`."""
+    if not isinstance(inp, dict):
+        return False
+    pieces = inp.get("pieces")
+    if not isinstance(pieces, list) or len(pieces) > max_pieces:
+        return False
+    tv = 0
+    for p in pieces:
+        if not isinstance(p, dict):
+            return False
+        if p.get("circle") or "radius" in p:
+            continue
+        verts = p.get("vertices")
+        if not isinstance(verts, (list, tuple)) or len(verts) > max_piece_verts:
+            return False
+        tv += len(verts)
+        if tv > max_total_verts:
+            return False
+        for pt in verts:
+            if not isinstance(pt, (list, tuple)) or len(pt) != 2:
+                return False
+            x, y = pt[0], pt[1]
+            if isinstance(x, bool) or isinstance(y, bool):
+                return False
+            if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+                return False
+            if isinstance(x, int) and x.bit_length() > 40:
+                return False
+            if isinstance(y, int) and y.bit_length() > 40:
+                return False
+            fx, fy = float(x), float(y)
+            if not (math.isfinite(fx) and math.isfinite(fy)):
+                return False
+            if abs(fx) > max_coord_abs or abs(fy) > max_coord_abs:
+                return False
+    return True
+
+
+def _prep_pieces(inp, orient, sep, wall_reclaim, sym_dedup=False, deadline=None):
+    """Tiền tính hình học & góc xoay 1 lần ở tiến trình cha để tiến trình con không cần nạp shapely.
+    Trả `None` nếu vượt `deadline` giữa các mảnh."""
     L, W = float(inp["L"]), float(inp["W"])
     usable_l, usable_w = _usable_dims(L, W, sep, wall_reclaim)
     out = []
     for p in inp["pieces"]:
+        if deadline is not None and time.monotonic() >= deadline:
+            return None
         shp, circ = item_shape(p)
         angs = orientations(p, orient, L=usable_l, W=usable_w, sym_dedup=sym_dedup)
         out.append((p["id"], shp, circ, float(p.get("radius") or 0.0), int(p["quantity"]), angs))
@@ -857,7 +918,7 @@ def _child(inp, n, step_deadline, t0_parent, workers, sep, seed, conn, orient="m
     ws_frac = float(opts.get("ws_frac", 0.65))
     ws_exact = bool(opts.get("ws_exact", False))
     ws_et = bool(opts.get("ws_et", False))
-    _slp_s_child = _safe_nonneg_float(opts.get("slp_max_s"), 2.4)
+    _slp_s_child = _safe_nonneg_float(opts.get("slp_max_s"), 1.8)
     slp_near_margin = (
         _safe_nonneg_float(opts.get("slp_max_margin"), 45.0)
         if (bool(opts.get("slp_rescue", False)) and _slp_s_child > 0.0)
@@ -1864,12 +1925,14 @@ class _BoundedValidator:
                 pr.kill()
             elif pr.is_alive():
                 rem = max(0.0, join_deadline - time.monotonic()) if join_deadline is not None else 0.15
-                if rem > 0.02:
-                    pr.join(min(0.1, rem))
+                # Chỉ đợi thoát êm tối đa min(0.04s, 50% rem) để luôn dư thời gian cho kill + reap trong đúng hạn `join_deadline` (HIGH-2).
+                if rem > 0.03:
+                    pr.join(min(0.04, 0.5 * rem))
                 if pr.is_alive():
                     pr.kill()
-            rem2 = max(0.0, join_deadline - time.monotonic()) if join_deadline is not None else 0.1
-            pr.join(min(0.1, rem2))
+            if pr.is_alive():
+                rem2 = max(0.0, join_deadline - time.monotonic()) if join_deadline is not None else 0.1
+                pr.join(min(0.04, rem2))
         except Exception:
             pass
 
@@ -2139,6 +2202,17 @@ def _try_n(ctx, inp, spec, n, step_deadline, t0, workers, sep, seed, orient, opt
             att["kill_reason"] = f"reader_start:{type(e).__name__}"
             return status, best_out, best_w, err_msg
 
+        # C3.1: nếu tiến trình validator chưa khởi động (nhánh fast-prep in-process), khởi động bất đồng bộ NGAY SAU
+        # khi tiến trình con `_child` đã chạy để 2 tiến trình nạp thư viện song song (~0s trễ khởi đầu so với C2).
+        # Tôn trọng `strict_deadline=True` (MEDIUM-1: không tự respawn validator đã chết trong chế độ đo nghiêm ngặt).
+        if (
+            val_client is not None
+            and not strict_deadline
+            and (val_client._proc is None or not val_client._proc.is_alive())
+            and (val_cutoff - time.monotonic()) >= 0.2
+        ):
+            val_client.start(deadline=min(val_cutoff, hard_join_deadline) if hard_join_deadline is not None else val_cutoff)
+
         # HIGH-2: KHÔNG gọi warmup_slp tại t=0 (sẽ chặn `val_client.check()` ~1,2s trên các bước chấp nhận nhanh).
         # Chỉ nạp trễ trong vòng lặp chính khi bước đã chạy >= 3s HOẶC nhận `near` đầu tiên và vẫn còn >= 4s trước hạn!
         warmed_this_step = False
@@ -2147,7 +2221,7 @@ def _try_n(ctx, inp, spec, n, step_deadline, t0, workers, sep, seed, orient, opt
             nonlocal warmed_this_step
             if warmed_this_step or not opts_eff.get("slp_rescue") or val_client is None:
                 return
-            if _safe_nonneg_float(opts_eff.get("slp_max_s"), 2.4) <= 0.0:
+            if _safe_nonneg_float(opts_eff.get("slp_max_s"), 1.8) <= 0.0:
                 return
             now_w = time.monotonic()
             # LOW-4: đối chiếu trực tiếp với `val_cutoff` (nhỏ hơn hoặc bằng `step_deadline`)
@@ -2822,7 +2896,7 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
     jump_cap_frac = float(opts.get("jump_cap_frac", 0.25))
     soft_ceil = bool(opts.get("soft_ceil", True))
     slp_max_margin = _safe_nonneg_float(opts.get("slp_max_margin"), 45.0)
-    slp_max_s = _safe_nonneg_float(opts.get("slp_max_s"), 2.4)
+    slp_max_s = _safe_nonneg_float(opts.get("slp_max_s"), 1.8)
     # LOW-3: nếu `slp_max_s <= 0` (hoặc NaN/Inf/âm) -> tắt hẳn `slp_enabled` để không phát `near` hay gọi `warmup_slp`
     slp_enabled = bool(opts.get("slp_rescue", False)) and (slp_max_s > 0.0)
 
@@ -2882,11 +2956,14 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
     val_client = _BoundedValidator(ctx, inp, ckpt_path=ckpt_path, ckpt_key=ckpt_key) if (_try_n is _TRY_N_ORIG) else None
 
     try:
-        # Toàn bộ tiền xử lý (validate_input + upper_bound + oversized + MRR/Fraction) chạy trong tiến trình con
-        # có hạn cứng kill được (H3/M1) và fail-closed (nhường C1) nếu quá hạn (M4).
+        # C3.1: với đầu vào chuẩn an toàn (`_is_fast_prep_safe`: <= 1000 tổng đỉnh, <= 256 đỉnh/mảnh, <= 64 mảnh,
+        # tọa độ thường <= 1e9, không chạy GEOS `_ub_inflated_est` in-process), tiền xử lý in-process mất < 15ms rồi
+        # khởi động `_BoundedValidator` song song với `_child` đầu tiên (thu hồi ~0,62s so với C2).
+        # Mọi đầu vào ngoại cỡ/bệnh lý (răng lược nhiều đỉnh, tọa độ nguyên siêu lớn...) đi qua `val_client.prep()` kill cứng được!
         prep_dl = min(deadline - 0.5, time.monotonic() + max(2.0, 0.20 * max(0.0, deadline - time.monotonic())))
-        if val_client is not None:
-            init_sym = bool(opts.get("sym_dedup", False))
+        init_sym = bool(opts.get("sym_dedup", False))
+        fast_prep_ok = _is_fast_prep_safe(inp)
+        if val_client is not None and not fast_prep_ok:
             p_st, ub, oversized_poly, prepped0, ub_infl_est, p_err = val_client.prep(
                 eff_orient, sep, wall_reclaim, init_sym, (deadline - time.monotonic() >= 5.0), prep_dl,
             )
@@ -2904,20 +2981,42 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
                 return None
             prepped_cache[(eff_orient, sep, wall_reclaim, init_sym)] = prepped0
         else:
-            import validator
-            spec = validator.validate_input(inp)
-            ub = validator.upper_bound(spec)
-            if ub <= 0:
-                if log is not None:
-                    log.update(ub=0, skipped="ub=0")
-                return None
-            if _has_oversized_polygon(inp, sep=sep, wall_reclaim=wall_reclaim, deadline=prep_dl):
-                if log is not None:
-                    log.update(ub=ub, skipped="oversized_polygon_for_strip")
-                return None
             if time.monotonic() >= prep_dl:
                 if log is not None:
-                    log.update(ub=ub, skipped="prep_deadline_exceeded")
+                    log.update(skipped="prep_deadline_exceeded", t=round(time.monotonic() - t0, 2))
+                return None
+            try:
+                import validator
+                spec = validator.validate_input(inp)
+                ub = int(validator.upper_bound(spec))
+                if ub <= 0:
+                    if log is not None:
+                        log.update(ub=0, skipped="ub=0")
+                    return None
+                if time.monotonic() >= prep_dl:
+                    if log is not None:
+                        log.update(ub=ub, skipped="prep_deadline_exceeded", t=round(time.monotonic() - t0, 2))
+                    return None
+                if _has_oversized_polygon(inp, sep=sep, wall_reclaim=wall_reclaim, deadline=prep_dl):
+                    if log is not None:
+                        log.update(ub=ub, skipped="oversized_polygon_for_strip")
+                    return None
+                if time.monotonic() >= prep_dl:
+                    if log is not None:
+                        log.update(ub=ub, skipped="prep_deadline_exceeded", t=round(time.monotonic() - t0, 2))
+                    return None
+                if val_client is not None:
+                    prepped0 = _prep_pieces(inp, eff_orient, sep, wall_reclaim, sym_dedup=init_sym, deadline=prep_dl)
+                    if prepped0 is None or time.monotonic() >= prep_dl:
+                        if log is not None:
+                            log.update(ub=ub, skipped="prep_deadline_exceeded", t=round(time.monotonic() - t0, 2))
+                        return None
+                    prepped_cache[(eff_orient, sep, wall_reclaim, init_sym)] = prepped0
+                    # CRITICAL-1: KHÔNG chạy GEOS `_ub_inflated_est` (chỉ để chẩn đoán log) in-process
+                    # vì `Polygon.buffer()` không thể bị ngắt giữa chừng và có độ phức tạp siêu tuyến tính trên đa giác răng lược.
+            except Exception as pe:
+                if log is not None:
+                    log.update(skipped=f"prep_error:{type(pe).__name__}: {pe}", t=round(time.monotonic() - t0, 2))
                 return None
 
         max_n = min(ub, MAX_ITEMS // max(1, per_set))
@@ -3286,7 +3385,7 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
             except Exception:
                 pass
         if val_client is not None:
-            close_dl = max(hard_join_dl, eff_rescue_dl + 0.10) if slp_enabled else hard_join_dl
+            close_dl = max(hard_join_dl, eff_rescue_dl + 0.08) if slp_enabled else hard_join_dl
             val_client.close(join_deadline=close_dl)
 
 

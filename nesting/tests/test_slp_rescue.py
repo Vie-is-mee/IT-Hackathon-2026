@@ -400,9 +400,9 @@ def _fake_child_late_uneval_feas(inp, n, step_deadline, t0_parent, workers, sep,
 
 
 def test_ladder_rescues_clean_near_despite_poison_invalid_feas(monkeypatch):
-    """HIGH-3 & HIGH-R2-1 (tích hợp thật với ngân sách thực chiến slp_max_s=1.8s trên validator chưa warmup):
+    """HIGH-3 & HIGH-R2-1 (tích hợp thật trên validator chưa warmup; dùng slp_max_s=2.4s để bù trễ spawn Windows):
     khi n=2 phát `feas` lỗi nặng (w=20 <= L) lẫn `near` sạch (w=105 > L), giai đoạn 2 không được giết validator
-    và ladder phải cứu được n=2 hợp lệ strict ngay trong 1.8s!"""
+    và ladder phải cứu được n=2 hợp lệ strict ngay trong cửa sổ SLP!"""
     inp = {"L": 100.0, "W": 50.0, "pieces": [_rect_piece("A", 20.0, 20.0, qty=4)]}
     monkeypatch.setattr(sparrow_engine, "_child", _fake_child_poison_and_near)
     t0 = time.monotonic()
@@ -535,3 +535,189 @@ def test_solver_sp_slp_rescue_false_with_none_opts_zero_regression(tmp_path):
     finally:
         solver.CFG_OVERRIDE.clear()
         solver.CFG_OVERRIDE.update(saved_cfg)
+
+
+def test_c31_exact_rotational_symmetry_kmp_linear_and_exact():
+    """HIGH-1 (C3.1): `_exact_rotational_symmetry` dùng KMP O(k) cho kết quả chính xác tuyệt đối 90/180/360
+    và chạy tuyến tính (< 0.2s) trên đa giác tấn công 2.998 đỉnh M=10**100 (trước đây mất ~3,83s bậc hai)."""
+    # Hình vuông (90°), hình chữ nhật (180°), đa giác bất đối xứng cực nhỏ (360°)
+    sq = [(0, 0), (10, 0), (10, 10), (0, 10)]
+    rect = [(0, 0), (20, 0), (20, 10), (0, 10)]
+    asym = [(0, 0), (20, 0), (20, 10), (0, 10 + 1e-12)]
+    assert sparrow_engine._exact_rotational_symmetry(sq) == 90
+    assert sparrow_engine._exact_rotational_symmetry(rect) == 180
+    assert sparrow_engine._exact_rotational_symmetry(asym) == 360
+
+    # Đa giác đảo sub-ULP 2.998 đỉnh với số nguyên M = 10**100: chứng minh tuyến tính O(k) (không bậc hai O(k^2))
+    M = 10**100
+    def _make_subulp(n_rep):
+        vs = []
+        for _ in range(n_rep):
+            vs.append((-M, -M))
+            vs.append((-M - 1, -M - 1))
+        vs.append((M, -M))
+        for _ in range(n_rep):
+            vs.append((M, M))
+            vs.append((M + 1, M + 1))
+        vs.append((-M, M))
+        return vs
+
+    vs_small = _make_subulp(187)  # 750 đỉnh
+    vs_big = _make_subulp(749)    # 2998 đỉnh (~4x)
+    assert len(vs_big) == 2998
+    ts0 = time.monotonic()
+    assert sparrow_engine._exact_rotational_symmetry(vs_small) == 180
+    t_small = time.monotonic() - ts0
+    tb0 = time.monotonic()
+    assert sparrow_engine._exact_rotational_symmetry(vs_big) == 180
+    t_big = time.monotonic() - tb0
+    assert t_big < 1.2, f"KMP phải nhanh (< 1.2s ở 2998 đỉnh M=10**100), nhưng mất {t_big:.3f}s"
+    assert t_big < max(0.25, 7.0 * t_small), f"KMP phải tuyến tính O(k) (~4x), không bậc hai (~16x): small={t_small:.3f}s big={t_big:.3f}s"
+
+
+def test_c31_fast_prep_safe_rejects_comb_and_huge_ints_and_respects_budget():
+    """CRITICAL-1 & HIGH-1 (C3.1): đa giác răng lược 1.999 đỉnh và đa giác số nguyên 10**100 phải bị
+    `_is_fast_prep_safe` đẩy sang tiến trình cô lập `val_client.prep()` kill cứng được thay vì treo in-process."""
+    # 1) Đa giác thường <= 256 đỉnh/mảnh, <= 1000 tổng đỉnh -> fast-prep an toàn
+    normal_inp = {"L": 6000.0, "W": 1500.0, "pieces": [_rect_piece("A", 100.0, 50.0, qty=1)]}
+    assert sparrow_engine._is_fast_prep_safe(normal_inp) is True
+
+    # 2) Răng lược 1.999 đỉnh (CRITICAL-1, đúng định dạng JSON list `[x, y]` hợp lệ strict) -> bị loại khỏi fast-prep,
+    #    và với `budget=7.0` (`compute_ub=True`, `prep_dl ~ 2.0s`), tiến trình cô lập `val_client.prep()` bị kill đúng hạn!
+    spikes = 998
+    comb = [[0.0, 0.0], [500.0, 0.0], [500.0, 20.0]]
+    for i in range(spikes):
+        x_hi = 500.0 - (i + 0.5) * (498.0 / spikes)
+        x_lo = 500.0 - (i + 1.0) * (498.0 / spikes)
+        comb.append([x_hi, 450.0 if (i % 2 == 0) else 440.0])
+        comb.append([x_lo, 20.0])
+    comb_inp = {"L": 6000.0, "W": 1500.0, "pieces": [{"id": "COMB", "quantity": 1, "vertices": comb}]}
+    assert validator.validate_input(comb_inp) is not None
+    assert sparrow_engine._is_fast_prep_safe(comb_inp) is False
+
+    # 3) Tọa độ nguyên lớn 10**100 (HIGH-1) -> bị loại khỏi fast-prep
+    M = 10**100
+    big_inp = {"L": 6000.0, "W": 1500.0, "pieces": [{"id": "BIG", "quantity": 1, "vertices": [[-M, -M], [M, -M], [M, M], [-M, M]]}]}
+    assert sparrow_engine._is_fast_prep_safe(big_inp) is False
+
+    # 4) Chạy `ladder` thật trên comb_inp với `budget=7.0` (`compute_ub=True`): `val_client.prep()` bị kill ở ~2s, không treo 17s!
+    t0 = time.monotonic()
+    lg = {}
+    sparrow_engine.ladder(
+        comb_inp, budget=7.0, workers=1, sep=1.005, log=lg,
+        opts={"wall_reclaim": True, "sym_dedup": True, "slp_rescue": False},
+        hard_deadline=t0 + 7.0, join_deadline=t0 + 7.3,
+    )
+    wall = time.monotonic() - t0
+    assert wall < 8.5, f"comb_inp bị treo vượt hạn: wall={wall:.2f}s log={lg}"
+    assert "prep_error" not in str(lg.get("skipped", "")), f"comb_inp phải hợp lệ strict (không phải InputError): {lg}"
+
+
+def test_c31_close_dl_leaves_room_for_recover_from_disk():
+    """HIGH-2 (C3.1): sau khi `_BoundedValidator` đã nạp `scipy`/HiGHS qua `rescue()`, gọi `close(eff_rescue_dl + 0.08)`
+    tại `t = eff_rescue_dl` phải hoàn tất sạch trước `recover_dl = eff_rescue_dl + 0.20` (chừa đủ giờ đọc checkpoint)."""
+    inp = {"L": 100.0, "W": 50.0, "pieces": [_rect_piece("A", 20.0, 20.0, qty=4)]}
+    clean_near = [("A", 0.0, (10.0 + col * 28.34, 10.0 + row * 25.0)) for col in range(4) for row in range(2)]
+    ctx = mp.get_context("spawn")
+    vc = sparrow_engine._BoundedValidator(ctx, inp)
+    try:
+        assert vc.ensure_ready(timeout=10.0)
+        st, v, n, *_ = vc.rescue(clean_near, time.monotonic() + 5.0, expected_n=2, max_margin=45.0)
+        assert st == "ok" and v and n == 2
+        eff_rescue_dl = time.monotonic()
+        recover_dl = eff_rescue_dl + 0.20
+        close_dl = eff_rescue_dl + 0.08
+        vc.close(join_deadline=close_dl)
+        rem_for_recover = recover_dl - time.monotonic()
+        assert rem_for_recover > 0.05, f"close() ăn hết cửa sổ recover_dl: rem={rem_for_recover:.4f}s"
+    finally:
+        vc.close(join_deadline=time.monotonic() + 0.5, force_kill=True)
+
+
+def test_c31_strict_deadline_does_not_respawn_dead_validator():
+    """MEDIUM-1 (C3.1): khi `strict_deadline=True` và `val_client` chưa chạy/đã chết, `_try_n` không được tự respawn."""
+    inp = {"L": 100.0, "W": 50.0, "pieces": [_rect_piece("A", 20.0, 20.0, qty=2)]}
+    ctx = mp.get_context("spawn")
+    vc = sparrow_engine._BoundedValidator(ctx, inp)
+    assert vc._proc is None
+    t0 = time.monotonic()
+    st, _out, _w, err = sparrow_engine._try_n(
+        ctx, inp, None, 1, t0 + 3.0, t0, 1, 1.005, 0, "mrr4",
+        {"wall_reclaim": True, "slp_rescue": False}, [], {},
+        strict_deadline=True, val_client=vc,
+    )
+    try:
+        assert vc._proc is None, f"strict_deadline=True không được tự respawn val_client (st={st}, err={err})"
+    finally:
+        vc.close(join_deadline=time.monotonic() + 0.5, force_kill=True)
+
+
+def test_c31_sparrow_deadlines_monotonic_and_respects_custom_reserve():
+    """MEDIUM-2 & HIGH-2 (C3.1): kiểm định ma trận (time_limit, reserve, slp_active) bảo đảm đơn điệu tuyệt đối,
+    không bước nhảy gián đoạn, chừa >= 0.12s giữa `close_dl` và `recover_dl`, và tôn trọng `reserve > 3.05`."""
+    t0 = 1000.0
+    cases = [
+        (100.0, 3.0), (100.0, 2.5), (10.0, 3.0), (9.9, 3.0),
+        (100.0, 10.0), (20.0, 5.0), (100.0, 0.2), (100.0, 0.0),
+        (100.0, -1.0), (0.5, 3.0), (18.0, 3.0),
+    ]
+    for tl, res in cases:
+        eff_res = max(0.0, min(float(res), max(0.5, 0.25 * tl)))
+        eff_res = max(0.0, min(eff_res, max(0.2, 0.6 * tl)))
+        hard = t0 + tl - eff_res
+        dump_allow = min(0.5, 0.25 * eff_res)
+        dump_dl = t0 + tl - 0.10
+        for slp_on in (True, False):
+            sp_hard, sp_join, sp_rescue, rec_dl = solver._sparrow_deadlines(
+                t0, tl, res, hard, eff_res, dump_allow, slp_on,
+            )
+            assert sp_hard <= sp_join + 1e-12, (tl, res, slp_on, sp_hard, sp_join)
+            if slp_on:
+                assert sp_rescue is not None
+                assert sp_join <= sp_rescue + 1e-12, (tl, res, sp_join, sp_rescue)
+                close_dl = max(sp_join, sp_rescue + 0.08)
+                assert rec_dl - close_dl >= 0.12 - 1e-9, (tl, res, close_dl, rec_dl)
+            else:
+                assert sp_rescue is None
+                close_dl = sp_join
+                assert rec_dl - close_dl >= 0.12 - 1e-9, (tl, res, close_dl, rec_dl)
+            if tl >= 0.5:
+                assert rec_dl < dump_dl, (tl, res, slp_on, rec_dl, dump_dl)
+            if res > 3.05:
+                assert sp_join <= hard + 1e-12, (tl, res, sp_join, hard)
+                assert rec_dl <= hard + 2.55 + 1e-12, (tl, res, rec_dl, hard)
+
+    # Kiểm tra mượt tại ranh giới T=9.9 vs T=10.0 (không bước nhảy đột ngột)
+    def _hard_of(tl):
+        er = max(0.0, min(3.0, max(0.5, 0.25 * tl)))
+        er = max(0.0, min(er, max(0.2, 0.6 * tl)))
+        h = t0 + tl - er
+        return solver._sparrow_deadlines(t0, tl, 3.0, h, er, min(0.5, 0.25 * er), True)[0] - t0
+
+    assert abs(_hard_of(10.0) - _hard_of(9.9)) < 0.20
+
+    # M1: kiểm tra `_is_slp_active_cfg()` khớp 100% với `sparrow_engine._safe_nonneg_float()` trên mọi giá trị bẩn
+    saved_cfg = copy.deepcopy(solver.CFG_OVERRIDE)
+    try:
+        for bad_val in (None, True, False, "bad", "", {}, [], 0.0, -1.0, float("nan"), float("inf"), 1.8):
+            solver.CFG_OVERRIDE["sp_slp_rescue"] = True
+            solver.CFG_OVERRIDE["sp_slp_max_s"] = bad_val
+            assert solver._is_slp_active_cfg() == (sparrow_engine._safe_nonneg_float(bad_val, 1.8) > 0.0), bad_val
+    finally:
+        solver.CFG_OVERRIDE.clear()
+        solver.CFG_OVERRIDE.update(saved_cfg)
+
+
+def test_c31_fast_prep_skips_immediately_when_prep_dl_expired(monkeypatch):
+    """LOW-1 (C3.1): khi `prep_dl <= now` lúc vào `ladder`, nhánh fast-prep phải thoát ngay KHÔNG gọi `validate_input`."""
+    inp = {"L": 100.0, "W": 50.0, "pieces": [_rect_piece("A", 20.0, 20.0, qty=1)]}
+    monkeypatch.setattr(validator, "validate_input", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("validate_input must not be called")))
+    t0 = time.monotonic()
+    lg = {}
+    out = sparrow_engine.ladder(
+        inp, budget=0.1, workers=1, sep=1.005, log=lg,
+        opts={"wall_reclaim": True, "slp_rescue": False},
+        hard_deadline=t0 + 0.1, join_deadline=t0 + 0.2,
+    )
+    assert out is None
+    assert lg.get("skipped") == "prep_deadline_exceeded", lg

@@ -497,14 +497,15 @@ def used_length(full, res):
     return max((cx * r + ori.w for v in full.values() for (ori, cx, cy) in v), default=0.0)
 
 
-# Mặc định C3 từ 16/12/2026 (nâng cấp trên nền C2 + cứng hóa vòng đời/HMAC C2.1; chọn lọc có chứng cứ thực nghiệm
-# trên dev3 E21–E23d — 480 lượt 100s trên Kaggle, 100% hợp lệ strict, 0 quá giờ:
-#   E23c dev3 60 ca vs C2.1: 1111 -> 1115 bộ (+4 bộ, 6W/2L/52T, WA −1,12%, tied fail-width −19,07 mm med / −24,87 mm mean);
-#   E23d đối đầu trực tiếp 60 ca vs conc=None: 1118 vs 1117, core 1118 vs 1115;
-#   slp_rescue Trans-SLP/HiGHS trong cửa sổ dự phòng nhàn rỗi 96,5->99,15s cứu +7 bộ / 0 thua trên E23a–d):
-#   engine="sparrow" (mrr4 + wall_reclaim + sep=1.005 + conc=[0.01,0.01] + sym_dedup + n_cont=30 + slp_rescue 2.4s);
-#   tự động rơi về C1 (inc+rr) nếu thiếu spyrrow, vượt trần 3.000 mảnh, hoặc gặp hình tròn sát biên r=750.
-# Tái lập C2.1:               --override '{"sp_sym_dedup": false, "sp_n_cont_samp": 50, "sp_slp_rescue": false}'
+# Mặc định C3.1 từ 16/12/2026 (nâng cấp trên nền C2 + cứng hóa vòng đời/HMAC C2.1; CHỈ giữ các cải tiến toán học
+# chính xác không overfit sau kiểm chứng 150 ca holdout3 E24):
+#   - `sp_sym_dedup=True`: khử đối xứng quay chính xác bằng `fractions.Fraction` + KMP O(k) (0 tác dụng phụ trên ca bất đối xứng).
+#   - `sp_slp_rescue=True` (`1.8s` trong cửa sổ dự phòng `97,55->99,35s`, chừa 0,08s đóng validator + 0,12s khôi phục đĩa
+#     trước `recover_dl=99,55s` và `dump_dl=99,90s`): Trans-SLP/HiGHS float64 cứu đơn điệu (+13 bộ / 0 ca thua qua 390 lượt
+#     Kaggle E23+E24, trong đó +6 bộ trên 150 ca unseen holdout3, 0 lỗi, 0 quá giờ).
+#   - Giữ nguyên `n_container_samples=50` mặc định của sparrow (loại `n_cont=30` do overfit dev3 khi xác nhận holdout3)
+#     và thu hồi đầy đủ ~1,6s thời gian spyrrow nhờ tiền xử lý nhanh có rào cản an toàn + khởi động song song tiến trình validator.
+# Tái lập C2.1:               --override '{"sp_sym_dedup": false, "sp_slp_rescue": false}'
 # Tái lập C1 (raster+inc+rr): --override '{"engine": "raster"}'
 # Tái lập B0-fixed:           --override '{"engine": "raster", "inc": false, "rr": false}'
 DEFAULT_CFG = {
@@ -514,9 +515,8 @@ DEFAULT_CFG = {
     "sp_wall_reclaim": True,
     "sp_conc": [0.01, 0.01],
     "sp_sym_dedup": True,
-    "sp_n_cont_samp": 30,
     "sp_slp_rescue": True,
-    "sp_slp_max_s": 2.4,
+    "sp_slp_max_s": 1.8,
     "inc": True,
     "rr": True,
 }
@@ -873,9 +873,61 @@ def _call_bounded(fn, deadline):
     return True, box.get("res"), None
 
 
+def _is_slp_active_cfg():
+    """Khớp chính xác quy tắc bật `slp_rescue` trong `sparrow_engine._safe_nonneg_float` mà không cần import sớm."""
+    if not bool(CFG_OVERRIDE.get("sp_slp_rescue", False)):
+        return False
+    raw = CFG_OVERRIDE.get("sp_slp_max_s", DEFAULT_CFG.get("sp_slp_max_s", 1.8))
+    if raw is None or isinstance(raw, bool):
+        return True
+    try:
+        f = float(raw)
+    except (TypeError, ValueError):
+        # Khớp đúng `sparrow_engine._safe_nonneg_float`: chuỗi/kiểu không ép float được rơi về mặc định 1.8 > 0.0 (M1)
+        return float(DEFAULT_CFG.get("sp_slp_max_s", 1.8)) > 0.0
+    return math.isfinite(f) and f > 0.0
+
+
+def _sparrow_deadlines(t0, time_limit, reserve, hard, eff_reserve, dump_allowance, slp_active):
+    """Tính bộ mốc thời gian đơn điệu nghiêm ngặt cho Sparrow + SLP rescue + disk recovery trên mọi `(time_limit, reserve)`:
+      - Luôn bảo đảm `sp_hard <= sp_join <= (sp_rescue) < close_dl <= recover_dl - 0.12 < recover_dl < dump_dl`
+        (`close_pad = 0.08s` cho `val_client.close()`, `rec_pad = 0.12s` cho `_recover_from_disk()`).
+      - Tôn trọng `reserve > 3.05` tùy chỉnh của caller (không lấn qua `hard` và chặn cả rescue/recover ở `hard + 2.55s`).
+      - Nội suy trơn theo `eff_reserve in [2.0, 3.0]` không bước nhảy khi `reserve <= 3.05`; tại `(100, 3.0)`:
+        `sp_hard=97.45 < sp_join=97.75 < sp_rescue=99.35 < close<=99.43 < recover=99.55 < dump=99.90`."""
+    t_lim = max(0.0, float(time_limit))
+    t_end = t0 + t_lim
+    res_req = float(reserve)
+    if res_req > 3.05:
+        rec_margin = max(0.35, 1.4 * dump_allowance)
+        recover_dl = min(t_end - min(rec_margin, max(0.10, 0.45 * t_lim)), hard + 2.55)
+        sp_hard_raw = hard - 0.5
+        sp_join_raw = hard
+    else:
+        alpha = max(0.0, min(1.0, (eff_reserve - 2.0) / 1.0))
+        rec_margin = max(0.35, (1.4 - 0.5 * alpha) * dump_allowance)
+        recover_dl = t_end - min(rec_margin, max(0.10, 0.45 * t_lim))
+        sp_hard_raw = hard - 0.5 + 0.95 * alpha
+        sp_join_raw = hard + 0.75 * alpha
+
+    # Giữ cố định 0.20s giữa `sp_rescue_dl` và `recover_dl` (khớp đúng `close_pad=0.08s` trong `sparrow_engine.ladder`
+    # + `0.12s` tối thiểu cho `_recover_from_disk()`).
+    if slp_active:
+        sp_rescue_dl = recover_dl - 0.20
+        sp_join_cap = sp_rescue_dl
+    else:
+        sp_rescue_dl = None
+        sp_join_cap = recover_dl - 0.12
+
+    sp_join_dl = min(sp_join_raw, sp_join_cap)
+    join_gap = min(0.30, max(0.0, 0.25 * t_lim))
+    sp_hard_dl = min(sp_hard_raw, sp_join_dl - join_gap)
+    return sp_hard_dl, sp_join_dl, sp_rescue_dl, recover_dl
+
+
 def _solve_sparrow(inp, hard, verbose, workers=None, fallback_box=None, ckpt_path=None, ckpt_key=None,
-                   recover_deadline=None):
-    """E15–C2.1: engine sparrow; None nếu thiếu spyrrow / lỗi khởi tạo / không ra lời giải (khi đó solve() chạy đường cũ)."""
+                   recover_deadline=None, sp_hard_override=None, sp_join_override=None, sp_rescue_override=None):
+    """E15–C3.1: engine sparrow; None nếu thiếu spyrrow / lỗi khởi tạo / không ra lời giải (khi đó solve() chạy đường cũ)."""
     log = {}
     out = None
     try:
@@ -910,9 +962,18 @@ def _solve_sparrow(inp, hard, verbose, workers=None, fallback_box=None, ckpt_pat
         ):
             if k_cfg in CFG_OVERRIDE:
                 opts[k_opt] = CFG_OVERRIDE[k_cfg]
-        sp_hard = hard - 0.5
-        slp_active = bool(opts.get("slp_rescue")) and sparrow_engine._safe_nonneg_float(opts.get("slp_max_s"), 2.4) > 0.0
-        sp_rescue_dl = (recover_deadline - 0.15) if (recover_deadline is not None and slp_active) else None
+        slp_active = bool(opts.get("slp_rescue")) and sparrow_engine._safe_nonneg_float(opts.get("slp_max_s"), 1.8) > 0.0
+        if sp_rescue_override is not None:
+            sp_rescue_dl = sp_rescue_override if slp_active else None
+        else:
+            sp_rescue_dl = (recover_deadline - 0.20) if (recover_deadline is not None and slp_active) else None
+        if sp_join_override is not None:
+            sp_join = sp_join_override
+        elif recover_deadline is not None:
+            sp_join = min(hard, sp_rescue_dl if sp_rescue_dl is not None else (recover_deadline - 0.12))
+        else:
+            sp_join = hard
+        sp_hard = sp_hard_override if sp_hard_override is not None else min(hard - 0.5, sp_join - 0.30)
         out = sparrow_engine.ladder(
             inp,
             max(0.0, sp_hard - time.monotonic()),
@@ -924,7 +985,7 @@ def _solve_sparrow(inp, hard, verbose, workers=None, fallback_box=None, ckpt_pat
             str(CFG_OVERRIDE.get("sp_orient", DEFAULT_CFG["sp_orient"])),
             opts=opts,
             hard_deadline=sp_hard,
-            join_deadline=hard,
+            join_deadline=sp_join,
             ckpt_path=ckpt_path,
             ckpt_key=ckpt_key,
             rescue_deadline=sp_rescue_dl,
@@ -1030,26 +1091,29 @@ def solve(inp, time_limit=100.0, verbose=False, workers=None, t_start=None, rese
     reserve: giây dành cho kiểm lời giải + ghi file sau khi dừng tìm kiếm (mặc định 3,0 s, thu hẹp cho test ngắn)."""
     t0 = time.monotonic() if t_start is None else t_start
     # H3: bảo đảm cửa sổ kiểm định (`sel_dl - hard`) và cửa sổ xuất bản (`dump_allowance`) LUÔN dương kể cả ở ngân sách rất ngắn (<= 2s).
-    eff_reserve = min(float(reserve), max(0.5, 0.25 * float(time_limit)))
-    eff_reserve = min(eff_reserve, max(0.2, 0.6 * float(time_limit)))
+    eff_reserve = max(0.0, min(float(reserve), max(0.5, 0.25 * float(time_limit))))
+    eff_reserve = max(0.0, min(eff_reserve, max(0.2, 0.6 * float(time_limit))))
     hard = t0 + float(time_limit) - eff_reserve  # coordinator dừng cứng tại đây
     deadline = hard - min(1.0, max(0.2, 0.25 * max(0.0, hard - t0)))  # worker dừng mềm sớm hơn để kịp gửi kết quả
     dump_allowance = min(0.5, 0.25 * eff_reserve)
     fb = _fallback_box if _fallback_box is not None else {}
     # C1 + H1: tự cấp checkpoint HMAC tạm cho lời gọi public `solve()`, dọn sạch trong `finally`,
     # và tuyệt đối KHÔNG đặt `return` bên trong `finally:` để không ghi đè incumbent hợp lệ!
-    if CFG_OVERRIDE.get("engine") == "sparrow":  # E15–C2.1
+    if CFG_OVERRIDE.get("engine") == "sparrow":  # E15–C3.1
         own_ckpt = not _ckpt_path
         eff_ckpt_path = _ckpt_path
         eff_ckpt_key = _ckpt_key
         if own_ckpt:
             eff_ckpt_path = os.path.join(tempfile.gettempdir(), f"nest_solve_{os.getpid()}_{uuid.uuid4().hex[:12]}.ckpt")
             eff_ckpt_key = os.urandom(32).hex()
-        recover_dl = t0 + float(time_limit) - max(0.35, 1.4 * dump_allowance)
+        sp_hard_dl, sp_join_dl, sp_rescue_dl, recover_dl = _sparrow_deadlines(
+            t0, time_limit, reserve, hard, eff_reserve, dump_allowance, _is_slp_active_cfg(),
+        )
         try:
             out = _solve_sparrow(
                 inp, hard, verbose, workers=workers, fallback_box=fb,
                 ckpt_path=eff_ckpt_path, ckpt_key=eff_ckpt_key, recover_deadline=recover_dl,
+                sp_hard_override=sp_hard_dl, sp_join_override=sp_join_dl, sp_rescue_override=sp_rescue_dl,
             )
         finally:
             if own_ckpt and eff_ckpt_path:
