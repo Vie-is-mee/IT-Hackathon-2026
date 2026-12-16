@@ -2,19 +2,13 @@
 
 > **Agent mới: đọc `07_AGENT_HANDOFF_FULL.md` trước** (đầy đủ ngữ cảnh, job đang chạy, việc tiếp theo).
 
-**Cập nhật:** 14/12/2026 · **Stage hiện tại:** 1 (P0) · **Người làm phiên này:** Claude Code (Opus 5.5) theo chỉ thị `CLAUDE_CODE_MASTER_PROMPT_IT_HACKATHON_2026.md`.
-
-## Vị trí làm việc
-- Thư mục: `J:\vi\AI_Competition\IT Hackathon\`
-  - `repo/` — git cục bộ từ ZIP; tag `B0` = nguyên trạng; nhánh `dev/p0` = bản P0. **Chưa push** (repo GitHub private, tài khoản gh trên máy không vào được).
-  - `wt_b0/` — git worktree ở tag B0 (dùng làm challenger khi benchmark).
-  - `official_site/` — bản tải trang BTC (bundle JS) để đối chiếu checker.
-  - `runs_tmp/` — log stdout của các batch.
+**Cập nhật:** 16/12/2026 · **Stage hiện tại:** 4 (đã chốt mặc định `C2` sau `holdout2`) · **Nhánh:** `dev/p0` (tag cục bộ `C2`).
 
 ## Bản tốt nhất đã kiểm
-- **C1** (tag cục bộ `C1`, nhánh `dev/p0`, 14/12): mặc định `inc + rr`. Holdout150 @100 s Kaggle: n 2.585 vs 2.511 của B0-fixed
-  (+74, 70/0), 150/150 hợp lệ, wall max 98 s. dev60: 971 vs 947.
-- **B0-fixed** (rollback: `--override '{"inc": false, "rr": false}'` hoặc commit trước C1). **B0**: tag `B0`.
+- **`C2` (mặc định hiện hành, tag cục bộ `C2`, 16/12):** engine `sparrow` gia cố (`mrr4 + wall_reclaim + sep=1.005 + conc=(0.01,0.01)`) + fallback tự động `< 1 ms` về `C1`.
+  - **Holdout2 (152 ca, dùng 1 lần, E20 @100 s Kaggle):** `n = 2.900` vs `2.661` của `C1` (**+239, +9,0%, 143 thắng / 0 thua / 9 hòa, `p < 1e-40`**), `WA_strict` `369,52M → 276,03M mm²` (**−25,3%**), hiệu suất TB **79,82%**, 152/152 hợp lệ strict, wall max `98,4 s`, RSS đỉnh `380 MB` (giảm 5,1×).
+- **`C1` (tag `C1`, fallback thuần Python, rollback `--override '{"engine": "raster"}'`):** Holdout150 `2.585` vs `2.511` của `B0-fixed` (+74, 70/0).
+- **`B0-fixed` (`--override '{"engine": "raster", "inc": false, "rr": false}'`)** · **`B0` (tag `B0`)**.
 
 ## Tái lập
 ```bash
@@ -25,11 +19,13 @@ python benchmarks/run_bench.py --run-id <ID> --inputs legacy20 --time 60 --worke
 python benchmarks/run_bench.py --run-id <ID> --solver-dir ../../wt_b0/nesting --inputs legacy20 --time 60 --workers 4   # B0
 ```
 
-## Việc đang chờ / hành động kế tiếp (cập nhật 14/12 ~23:40)
-1. **E14** (đang chạy, nguyenminhtric `nest-e14-rr-dev2-h1/h2`): dev2, `inc` vs `inc+rr` — đo riêng đóng góp của `rr`.
-2. Vòng 2 (quyết định trên `dev2`, xác nhận `holdout2`): (a) khi `inc` chỉ dùng res 4 (A05); (b) dừng sớm khi R&R không cải thiện
-   (lợi về thời gian — tiêu chí phụ của đề); (c) ruin theo vùng giữa tấm.
-3. Đội cần: điền AI_DISCLOSURE; quyết định push lịch sử `dev/p0` lên GitHub (chưa push).
+## Việc đang chờ / hành động kế tiếp (cập nhật 16/12)
+1. **Việc của đội (trước hạn 20/12/2026 23:59):**
+   - Điền lại [AI_DISCLOSURE.md](../AI_DISCLOSURE.md) theo mẫu chính thức của BTC (đã kê khai đủ `sparrow`/`spyrrow`/`jagua-rs` và các phiên AI).
+   - Hoàn thiện hồ sơ đăng ký (điền thông tin nhóm + chép số liệu thật từ [docs/thuyet-minh.md](thuyet-minh.md)).
+   - Quyết định merge/push nhánh `dev/p0` lên GitHub và gắn tag nộp bài.
+   - Hỏi BTC các câu hỏi mở ở `00 §3` (strict vs raw, cách đo thời gian, môi trường chấm có cài wheel `spyrrow` không).
+2. **Tùy chọn sau vòng loại (nếu có thời gian):** dừng sớm thông minh cho các ca `n+1` vô vọng (`util(n+1) > 89%` / `wmin > 6.650 mm` sau 30 s) nếu muốn tối ưu thêm tiêu chí phụ thời gian chạy (hiện ưu tiên tuyệt đối số bộ `n`).
 
 ## Giả định đang dùng
 1. Điểm strict (mọi lỗi ⇒ WA = L·W) cho đến khi BTC trả lời.

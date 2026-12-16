@@ -433,6 +433,7 @@ def _try_n(ctx, inp, spec, n, step_deadline, t0, workers, sep, seed, orient, opt
 
 
 def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, orient="mrr4", opts=None):
+    import spyrrow  # noqa: F401 — fail sớm trong 1 ms nếu thiếu thư viện để nhường trọn ngân sách cho C1
     t0 = time.time()
     deadline = t0 + budget
     spec = validator.validate_input(inp)

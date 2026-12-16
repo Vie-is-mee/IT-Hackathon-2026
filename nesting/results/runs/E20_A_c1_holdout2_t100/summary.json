@@ -1,0 +1,15 @@
+{
+ "run_id": "E20_A_c1_holdout2_t100",
+ "cases": 152,
+ "invalid": 0,
+ "timeouts": 0,
+ "total_n_strict": 2661,
+ "total_WA_strict": 369517592.3752564,
+ "mean_util_pct": 72.99,
+ "min_util_pct": 63.37,
+ "max_util_pct": 85.36,
+ "wall_max": 98.14,
+ "wall_p95": 97.95,
+ "wall_mean": 97.63,
+ "peak_rss_mb_max": 1946.1
+}

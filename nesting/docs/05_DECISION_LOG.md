@@ -451,3 +451,28 @@ Input ở `runs_tmp/synth/` (ngoài repo): `mixed` (2 chữ nhật, chữ L, tr�
   - Khoảng cách cặp nhỏ nhất toàn cục: **`1,004445 mm`** (lớn hơn `EPS = 1e-6` hơn 4.400 lần).
   - Biên tọa độ toàn cục: `x ∈ [0,000500, 5999,876942]`, `y ∈ [0,000500, 1499,996760]` (tận dụng 99,9998% khổ vải `W = 1500 mm`, không vi phạm biên).
 - **Quyết định:** Freeze ứng viên **`C2` = `v2_geom`** (`engine="sparrow", sp_orient="mrr4", sp_sep=1.005, sp_wall_reclaim=True, sp_conc=[0.01,0.01]`, giữ `inc=True, rr=True` làm fallback). Tiến hành **E20: xác nhận cuối cùng 1 lần duy nhất trên `holdout2` (152 ca, chưa đụng)** so ghép cặp `C1` vs `C2` @ 100 s trên `khiemvn` (4 kernel × 38 ca).
+
+### 2026-12-16 · S2-01 · Kiểm tra trùng họ đường viền giữa các split (`splits.json`)
+- Quét 442 file thuộc `legacy20 / dev / holdout / dev2 / holdout2` bằng canonical shape fingerprint (`(số đỉnh, diện tích làm tròn 1 mm², chu vi làm tròn 1 mm)`):
+  - **442/442 bộ hoàn toàn độc nhất (0 trùng bộ)**.
+  - Trong 1.787 fingerprint mảnh độc nhất của `holdout2`, chỉ **8 (0,4%)** xuất hiện ở `dev2` và **26 (1,5%)** ở bất kỳ split nào khác ⇒ `holdout2` có độ độc lập hình dạng rất cao.
+
+### 2026-12-16 · E20 · HOLDOUT2 (152 ca, dùng 1 lần duy nhất): `C1` vs `C2` (`v2_geom`), Kaggle CPU `khiemvn` @ 100 s AB/BA — **ĐẠT GATE ⇒ CHỐT MẶC ĐỊNH `C2`**
+- Run: `results/runs/E20_A_c1_holdout2_t100` vs `results/runs/E20_B_c2_holdout2_t100` (gộp từ 4 kernel `p1/p2/p3/p4`, mỗi kernel 38 ca, Xeon 2,2 GHz 4 vCPU).
+- Kết quả:
+  - **Hợp lệ strict / timeout:** **152/152** và **0 timeout** ở cả hai nhánh.
+  - **Tổng `n_strict`:** `2.661 →` **`2.900` (+239 bộ, +8,98%)**.
+  - **Tổng `WA_strict`:** `369.517.592,38 →` **`276.031.767,41 mm²` (−93.485.824,97 mm², −25,30%)**.
+  - **Thắng / Thua / Hòa:** **`143 thắng / 0 thua / 9 hòa`**, sign test **`p < 1e-40`**.
+  - **Hiệu suất sử dụng vải TB:** `72,99%` (min 63,37%, max 85,36%) → **`79,82%`** (min 72,42%, max 85,97%, tăng +6,83 điểm %).
+  - **Thời gian end-to-end:** `C1` mean 97,63 / p95 97,95 / max 98,14 s; `C2` mean 97,96 / p95 98,17 / max **98,37 s** (dư ~21,6 s dưới giới hạn cứng 120 s).
+  - **RSS đỉnh:** `1.946,1 MB →` **`380,1 MB`** (**giảm 5,1× RAM**).
+- **Audit độc lập toàn bộ 152 output `C2` trên `holdout2`:**
+  - **152/152 hợp lệ strict**, **0** ứng viên `feas` bị validator từ chối trong ladder.
+  - Khoảng cách cặp nhỏ nhất toàn cục: **`1,004097 mm`** (`set_000825.json`, >4.000× trên `EPS = 1e-6`).
+  - Biên tọa độ toàn cục: `x ∈ [0,000500, 5999,952087]`, `y ∈ [0,000500, 1499,996697]`.
+- **Quyết định chốt `C2`:**
+  - Đổi `DEFAULT_CFG` trong `solver.py` sang `C2` (`engine="sparrow", sp_orient="mrr4", sp_sep=1.005, sp_wall_reclaim=True, sp_conc=[0.01,0.01], inc=True, rr=True`).
+  - Thêm fail-fast `import spyrrow` ở đầu `ladder()` (< 1 ms fallback về `C1` nếu thiếu gói) + test mô phỏng thiếu `spyrrow` (`test_cli_fallback_to_c1_when_spyrrow_missing`).
+  - Cập nhật `requirements.txt` (`spyrrow==0.10.0`), `README.md`, `AI_DISCLOSURE.md` (khai báo MIT `sparrow`/`spyrrow`, MPL-2.0 `jagua-rs`), `thuyet-minh.md`, `06`/`07`.
+  - Holdout2 từ giờ coi là đã dùng. Chạy toàn bộ `pytest` + tag cục bộ `C2`.

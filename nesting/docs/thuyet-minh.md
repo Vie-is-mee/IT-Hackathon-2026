@@ -30,12 +30,12 @@ Bài toán xếp hình bất quy tắc 2D (irregular nesting / strip packing) th
 ## B2. Ý tưởng khoa học, tính cấp thiết và tính mới
 
 - **Cấp thiết:** chi phí vải chiếm khoảng 60–70% giá thành sản phẩm may. Chỉ cần tăng 1–2% hiệu suất sử dụng vải đã tiết kiệm đáng kể ở quy mô công nghiệp, như tại PPJ Group, đồng thời giảm rác thải dệt may.
-- **Ý tưởng và tính mới:**
-  1. **Raster bảo thủ có chứng minh.** Mỗi mảnh được nới thêm `g/2 + δ + h·√2/2`, với `h` là cỡ ô lưới. Nếu hai mặt nạ không chồng nhau thì khoảng cách thật giữa hai mảnh lớn hơn `g`. Nhờ vậy giữ được tốc độ của raster mà vẫn **đảm bảo 100% hợp lệ** trước checker vector.
-  2. **Tìm vị trí bằng FFT.** Mọi vị trí khả thi của một mảnh ở mọi góc được tính trong một lần tương quan FFT, với phổ mặt nạ được lưu sẵn. Điểm của mỗi vị trí kết hợp Bottom-Left với độ dài tiếp xúc, cũng tính bằng FFT.
-  3. **Nén hình học chính xác, rồi nhồi thêm bộ.** Bước này thu hồi phần khe dư do raster. Theo đo đạc, phần khe dư chiếm khoảng 5% diện tích. Phần vải giải phóng được dùng để xếp thêm bộ mới.
-  4. **Ràng buộc bộ hoàn chỉnh.** Bộ nào không đủ mảnh bị gỡ ngay để trả lại chỗ. Mục tiêu là tối đa số bộ `n`, không phải tối thiểu chiều dài.
-  5. **Đa khởi tạo song song** trên nhiều nhân CPU, luôn trả lời giải trong giới hạn 2 phút.
+- **Ý tưởng và tính mới (hệ thống 2 tầng `C2` + dự phòng `C1`):**
+  1. **Quy đổi bài toán knapsack hoàn chỉnh → chuỗi quyết định strip packing có leo thang khung (`bracketed escalation`).** Sử dụng lõi xếp dải bất quy tắc mã nguồn mở `sparrow` (MIT) / `jagua-rs` (MPL-2.0) (Gardeyn et al., 2025) cho từng mức `n`, leo thang thích nghi từ `0,5·UB` với cơ chế tự lùi khi mật độ tối đa thấp và thu hẹp khung nhị phân `O(log)` khi bước nhảy vượt quá nghiệm tối ưu, đảm bảo không mất `n` trung gian.
+  2. **Thu hồi đệm mép vải (`wall_reclaim`) và căn chỉnh độ chính xác `float64`.** Phát hiện lõi `jagua-rs` nới khoảng cách `sep` cả với 4 mép biên (gây hao `2·sep` theo cả `W` và `L` dù đề cho phép chạm mép vải); solver cấp dải cao `H_eff = W + 2·sep − 0,004`, kiểm độ rộng thật `real_span ≤ (L, W)` ngay trên luồng tiến trình và tịnh tiến cứng toàn bộ bố cục về gốc `(0, 0)`. Đồng thời căn tâm đa giác ở `float64` để miễn nhiễm với sai số `f32` khi tọa độ gốc lệch `±10⁶ mm`.
+  3. **Chính sách góc `mrr4` thích nghi.** 4 góc vuông quanh hình chữ nhật bao xoay nhỏ nhất (MRR) vượt trội xoay tự do thuần trên dữ liệu thực (+36 bộ / 60 ca `dev2`, 29 thắng / 0 thua), kết hợp tự động mở sang xoay tự do với mảnh chỉ lọt ở góc chéo (không vừa ở `mrr4`).
+  4. **Đường dự phòng thuần Python `C1` có chứng minh an toàn.** Nếu môi trường chấm không cài được `spyrrow` hoặc gặp ca biên (tròn sát `W/2`, vượt 3.000 mảnh), hệ thống chuyển tức thì (`< 1 ms`) sang raster bảo thủ (mặt nạ tròn chính xác + `safe_quad_segs`) + tương quan FFT BLF + nén chính xác từng mảnh khi đặt (Umetani & Murakami, 2022) + ruin & recreate đuôi (Schrimpf et al., 2000).
+  5. **Validator độc lập & kiểm soát thời gian cứng.** Mọi lời giải ứng viên và file JSON sau khi ghi ra đĩa (`dump` nguyên tử 9 chữ số thập phân) đều được xác minh lại bằng validator vector độc lập (`validator.py`, broad-phase AABB thật có bán kính + narrow-phase Shapely, chấm điểm **strict**), đảm bảo dừng cứng dưới giới hạn 120 giây.
 
 ## B3. Kết quả nghiên cứu sơ khởi
 
@@ -70,9 +70,20 @@ Chạy trên **20 bộ** (mỗi file thứ 50 trong 1000 file, từ set_000000 �
 | set_000900 | 15 | 20 | 73.3% | 56 |
 | set_000950 | 20 | 28 | 69.5% | 56 |
 
-Cận trên là số bộ nếu không có chút vải thừa nào, nên không thể đạt tới. Kết quả chi tiết ở `results/batch.csv`, lời giải ở `results/solutions/`.
+Cận trên là số bộ nếu không có chút vải thừa nào, nên không thể đạt tới. Kết quả chi tiết bản `B0` ở `results/batch.csv`, lời giải ở `results/solutions/`.
 
-Quá trình cải tiến trên một số bộ test:
+### Kết quả kiểm chứng trên tập giữ riêng (held-out) sau các vòng cải tiến `B0 → C1 → C2`
+Đo trên Kaggle CPU đồng nhất (Intel Xeon 2,2 GHz, 4 vCPU, `--time 100` end-to-end, ghép cặp xen kẽ AB/BA, chấm **strict** bằng `validator.py` độc lập):
+
+| Thí nghiệm / Tập kiểm chứng | So sánh | Tổng số bộ `n` | Tổng `WA_strict` (mm²) | Thắng / Thua / Hòa | Hiệu suất vải TB | Hợp lệ / Timeout | Wall max / RSS đỉnh |
+|---|---|---:|---:|---:|---:|---:|---:|
+| E13 · `holdout` (150 ca) | `B0-fixed` → `C1` (`inc+rr`) | 2.511 → **2.585** (+74) | 387,80M → **359,33M** (−7,3%) | 70 / 0 / 80 | — | 150/150 · 0 | 98,0 s / 1.889 MB |
+| E15/E17/E19a · `dev2` (60 ca) | `C1` → `C2` (`sparrow v2_geom`) | 1.019 → **1.117** (+98, +9,6%) | 145,57M → **105,38M** (−27,6%) | 56 / 0 / 4 | 73,04% → **80,49%** | 60/60 · 0 | 98,2 s / 312 MB |
+| **E20 · `holdout2` (152 ca, chạy 1 lần)** | **`C1` → `C2`** | **2.661 → 2.900 (+239, +9,0%)** | **369,52M → 276,03M (−25,3%)** | **143 / 0 / 9** (`p < 1e-40`) | **72,99% → 79,82%** (72,4–86,0%) | **152/152 · 0** | **98,4 s / 380 MB** (RAM giảm 5,1×) |
+
+Kiểm toán toàn bộ 152 lời giải `C2` trên `holdout2`: `152/152` hợp lệ strict, khoảng cách cặp nhỏ nhất toàn cục `1,004097 mm` (an toàn hơn 4.000× so với `ε = 10⁻⁶`). Độ tách biệt hình dạng giữa `holdout2` và `dev2`: 0 trùng bộ, chỉ 0,4% mảnh trùng fingerprint.
+
+Quá trình cải tiến ban đầu (báo cáo giai đoạn B0, chưa tái lập riêng từng bước ở môi trường mới):
 
 | Phiên bản | set_000000 | set_000003 |
 |---|---|---|
@@ -87,8 +98,11 @@ Quá trình cải tiến trên một số bộ test:
 3. Egeblad, J., Nielsen, B. K., & Odgaard, A. (2007). Fast neighborhood search for two- and three-dimensional nesting problems. *European Journal of Operational Research*, 183(3), 1249–1266.
 4. Imamichi, T., Yagiura, M., & Nagamochi, H. (2009). An iterated local search algorithm based on nonlinear programming for the irregular strip packing problem. *Discrete Optimization*, 6(4), 345–361.
 5. Elkeran, A. (2013). A new approach for sheet nesting problem using guided cuckoo search and pairwise clustering. *European Journal of Operational Research*, 231(3), 757–769.
-6. Oliveira, J. F., Gomes, A. M., & Ferreira, J. S. (2000). TOPOS: A new constructive algorithm for nesting problems. *OR Spectrum*, 22(2), 263–284.
-7. Gillies, S. và cộng sự. Shapely: manipulation and analysis of geometric objects. https://github.com/shapely/shapely
+6. Oliveira, J. F., Gomes, A. M., & Ferreira, J. S. (2000). TOPOS: A new constructive algorithm for nesting problems. *OR Spektrum*, 22(2), 263–284.
+7. Schrimpf, G., Schneider, J., Stamm-Wilbrandt, H., & Dueck, G. (2000). Record Breaking Optimization Results Using the Ruin and Recreate Principle. *Journal of Computational Physics*, 159(2), 139–171.
+8. Umetani, S., & Murakami, S. (2022). Coordinate descent heuristics for the irregular strip packing problem of rasterized shapes. *European Journal of Operational Research*, 303(3), 1009–1026.
+9. Gardeyn, J., Vanden Berghe, G., & Wauters, T. (2025). An open-source heuristic to reboot 2D nesting research (`sparrow`, arXiv:2509.13329); và Decoupling Geometry from Optimization in 2D Irregular C&P Problems (`jagua-rs`, arXiv:2508.08341).
+10. Gillies, S. và cộng sự. Shapely: manipulation and analysis of geometric objects. https://github.com/shapely/shapely
 
 > Trước khi nộp, đội nên tự kiểm tra lại thông tin trích dẫn (số trang, năm).
 

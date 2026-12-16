@@ -93,7 +93,8 @@ def test_cli_tiny_pieces_bounded(tmp_path):
 
 @pytest.mark.slow
 def test_cli_worker_crash_keeps_other_worker(tmp_path):
-    out, wall, err = run_cli(tmp_path, MIXED, 20, env_extra={"NEST_FAULT": "crash:0"})
+    out, wall, err = run_cli(tmp_path, MIXED, 20, env_extra={"NEST_FAULT": "crash:0"},
+                             override='{"engine": "raster"}')
     rep = check(MIXED, out)
     assert rep["valid"] and rep["n_strict"] >= 1 and "worker 0" in err
     assert wall < 20 + 2.0
@@ -101,7 +102,8 @@ def test_cli_worker_crash_keeps_other_worker(tmp_path):
 
 @pytest.mark.slow
 def test_cli_worker_hang_hard_stop_keeps_checkpoint(tmp_path):
-    out, wall, err = run_cli(tmp_path, MIXED, 20, env_extra={"NEST_FAULT": "hang:1"})
+    out, wall, err = run_cli(tmp_path, MIXED, 20, env_extra={"NEST_FAULT": "hang:1"},
+                             override='{"engine": "raster"}')
     assert check(MIXED, out)["valid"] and check(MIXED, out)["n_strict"] >= 1
     assert wall < 20 + 2.0, wall
 
@@ -123,7 +125,7 @@ def test_cli_slow_config_still_returns_sets(tmp_path):
     ip.write_text(json.dumps(inp))
     t = time.monotonic()
     r = subprocess.run([sys.executable, "solver.py", str(ip), str(op), "--time", "20", "--workers", "2",
-                        "--override", '{"extra": 12}'], cwd=NEST, capture_output=True, text=True, timeout=80)
+                        "--override", '{"engine": "raster", "extra": 12}'], cwd=NEST, capture_output=True, text=True, timeout=80)
     wall = time.monotonic() - t
     assert r.returncode == 0
     rep = check(inp, load_json_strict(op.read_text(encoding="utf-8")))
@@ -136,7 +138,7 @@ def test_cli_inc_rr_many_small_pieces_bounded(tmp_path):
     """Đường inc+rr với nhiều mảnh nhỏ phải hợp lệ, có bộ và đúng giờ. Lưu ý: lỗi O(n²) cũ của run_inc (dựng lại mảng bbox
     mỗi lần trượt; synth tiny @100 s: n = 0, wall ngoài 113 s) chỉ lộ sau ~60 s nên test 20 s này KHÔNG tái hiện được nó —
     đã kiểm thủ công (sau sửa: n = 280, wall 99 s), xem docs/05 E12."""
-    out, wall, err = run_cli(tmp_path, TINY_POLY, 20, override='{"inc": true, "rr": true}')
+    out, wall, err = run_cli(tmp_path, TINY_POLY, 20, override='{"engine": "raster", "inc": true, "rr": true}')
     rep = check(TINY_POLY, out)
     assert rep["valid"] and rep["n_strict"] >= 1, (rep["n_strict"], err[-500:])
     assert wall < 20 + 2.0, wall
@@ -152,12 +154,24 @@ def _has_spyrrow():
 
 @pytest.mark.skipif(not _has_spyrrow(), reason="chưa cài spyrrow (engine sparrow, E15)")
 def test_cli_sparrow_engine_valid_on_real_case(tmp_path):
-    """E15: engine sparrow qua CLI phải ra lời giải strict hợp lệ, có bộ, đúng giờ."""
+    """E15/C2: cấu hình mặc định (sparrow C2) qua CLI không cần --override phải hợp lệ strict, có bộ, đúng giờ."""
     inp = json.loads((DATA / "set_000300.json").read_text())
-    out, wall, err = run_cli(tmp_path, inp, 20, override='{"engine": "sparrow"}')
+    out, wall, err = run_cli(tmp_path, inp, 20)
     rep = check(inp, out)
-    assert rep["valid"] and rep["n_strict"] >= 1, (rep["n_strict"], err[-800:])
+    assert rep["valid"] and rep["n_strict"] >= 15, (rep["n_strict"], err[-800:])
     assert "sparrow=" in err, err[-800:]
+    assert wall < 20 + 2.0, wall
+
+
+@pytest.mark.slow
+def test_cli_fallback_to_c1_when_spyrrow_missing(tmp_path):
+    """Nếu máy chấm không cài spyrrow (ImportError), cấu hình mặc định C2 phải tự rơi sạch về C1 đúng giờ."""
+    # Gỡ đường dẫn chứa spyrrow khỏi PYTHONPATH và chèn stub spyrrow.py lỗi ImportError ở tmp_path
+    (tmp_path / "spyrrow.py").write_text("raise ImportError('simulated missing spyrrow')\n", encoding="utf-8")
+    env_py = str(tmp_path) + os.pathsep + os.environ.get("PYTHONPATH", "")
+    out, wall, err = run_cli(tmp_path, MIXED, 20, env_extra={"PYTHONPATH": env_py})
+    rep = check(MIXED, out)
+    assert rep["valid"] and rep["n_strict"] >= 10, (rep["n_strict"], err[-800:])
     assert wall < 20 + 2.0, wall
 
 
