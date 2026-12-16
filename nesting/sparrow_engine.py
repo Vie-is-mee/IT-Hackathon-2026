@@ -857,7 +857,7 @@ def _child(inp, n, step_deadline, t0_parent, workers, sep, seed, conn, orient="m
     ws_frac = float(opts.get("ws_frac", 0.65))
     ws_exact = bool(opts.get("ws_exact", False))
     ws_et = bool(opts.get("ws_et", False))
-    _slp_s_child = _safe_nonneg_float(opts.get("slp_max_s"), 1.8)
+    _slp_s_child = _safe_nonneg_float(opts.get("slp_max_s"), 2.4)
     slp_near_margin = (
         _safe_nonneg_float(opts.get("slp_max_margin"), 45.0)
         if (bool(opts.get("slp_rescue", False)) and _slp_s_child > 0.0)
@@ -2147,7 +2147,7 @@ def _try_n(ctx, inp, spec, n, step_deadline, t0, workers, sep, seed, orient, opt
             nonlocal warmed_this_step
             if warmed_this_step or not opts_eff.get("slp_rescue") or val_client is None:
                 return
-            if _safe_nonneg_float(opts_eff.get("slp_max_s"), 1.8) <= 0.0:
+            if _safe_nonneg_float(opts_eff.get("slp_max_s"), 2.4) <= 0.0:
                 return
             now_w = time.monotonic()
             # LOW-4: đối chiếu trực tiếp với `val_cutoff` (nhỏ hơn hoặc bằng `step_deadline`)
@@ -2822,7 +2822,7 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
     jump_cap_frac = float(opts.get("jump_cap_frac", 0.25))
     soft_ceil = bool(opts.get("soft_ceil", True))
     slp_max_margin = _safe_nonneg_float(opts.get("slp_max_margin"), 45.0)
-    slp_max_s = _safe_nonneg_float(opts.get("slp_max_s"), 1.8)
+    slp_max_s = _safe_nonneg_float(opts.get("slp_max_s"), 2.4)
     # LOW-3: nếu `slp_max_s <= 0` (hoặc NaN/Inf/âm) -> tắt hẳn `slp_enabled` để không phát `near` hay gọi `warmup_slp`
     slp_enabled = bool(opts.get("slp_rescue", False)) and (slp_max_s > 0.0)
 

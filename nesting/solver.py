@@ -903,8 +903,8 @@ def _solve_sparrow(inp, hard, verbose, workers=None, fallback_box=None, ckpt_pat
             if k_cfg in CFG_OVERRIDE:
                 opts[k_opt] = CFG_OVERRIDE[k_cfg]
         sp_hard = hard - 0.5
-        slp_active = bool(opts.get("slp_rescue")) and sparrow_engine._safe_nonneg_float(opts.get("slp_max_s"), 1.8) > 0.0
-        sp_rescue_dl = (recover_deadline - 0.25) if (recover_deadline is not None and slp_active) else None
+        slp_active = bool(opts.get("slp_rescue")) and sparrow_engine._safe_nonneg_float(opts.get("slp_max_s"), 2.4) > 0.0
+        sp_rescue_dl = (recover_deadline - 0.15) if (recover_deadline is not None and slp_active) else None
         out = sparrow_engine.ladder(
             inp,
             max(0.0, sp_hard - time.monotonic()),
@@ -1037,7 +1037,7 @@ def solve(inp, time_limit=100.0, verbose=False, workers=None, t_start=None, rese
         if own_ckpt:
             eff_ckpt_path = os.path.join(tempfile.gettempdir(), f"nest_solve_{os.getpid()}_{uuid.uuid4().hex[:12]}.ckpt")
             eff_ckpt_key = os.urandom(32).hex()
-        recover_dl = t0 + float(time_limit) - max(0.35, 2.0 * dump_allowance)
+        recover_dl = t0 + float(time_limit) - max(0.35, 1.4 * dump_allowance)
         try:
             out = _solve_sparrow(
                 inp, hard, verbose, workers=workers, fallback_box=fb,

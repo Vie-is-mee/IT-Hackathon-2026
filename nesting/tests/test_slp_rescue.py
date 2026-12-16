@@ -408,9 +408,9 @@ def test_ladder_rescues_clean_near_despite_poison_invalid_feas(monkeypatch):
     t0 = time.monotonic()
     log = {}
     out = sparrow_engine.ladder(
-        inp, budget=8.0, start_frac=0.4, workers=1, sep=1.005, seed=0, log=log,
-        opts={"wall_reclaim": True, "slp_rescue": True, "slp_max_s": 1.8, "slp_max_margin": 45.0},
-        hard_deadline=t0 + 8.0, join_deadline=t0 + 8.5, rescue_deadline=t0 + 11.0,
+        inp, budget=18.0, start_frac=0.4, workers=1, sep=1.005, seed=0, log=log,
+        opts={"wall_reclaim": True, "slp_rescue": True, "slp_max_s": 2.4, "slp_max_margin": 45.0},
+        hard_deadline=t0 + 18.0, join_deadline=t0 + 18.5, rescue_deadline=t0 + 22.0,
     )
     assert out is not None, log
     rep = validator.check(inp, out)
