@@ -34,7 +34,7 @@ Bài toán xếp hình bất quy tắc 2D (irregular nesting / strip packing) th
   1. **Quy đổi bài toán knapsack hoàn chỉnh → chuỗi quyết định strip packing có leo thang khung (`bracketed escalation`).** Sử dụng lõi xếp dải bất quy tắc mã nguồn mở `sparrow` (MIT) / `jagua-rs` (MPL-2.0) (Gardeyn et al., 2025) cho từng mức `n`, leo thang thích nghi từ `0,5·UB` với cơ chế tự lùi khi mật độ tối đa thấp và thu hẹp khung nhị phân `O(log)` khi bước nhảy vượt quá nghiệm tối ưu, đảm bảo không mất `n` trung gian.
   2. **Thu hồi đệm mép vải (`wall_reclaim`) và căn chỉnh độ chính xác `float64`.** Phát hiện lõi `jagua-rs` nới khoảng cách `sep` cả với 4 mép biên (gây hao `2·sep` theo cả `W` và `L` dù đề cho phép chạm mép vải); solver cấp dải cao `H_eff = W + 2·sep − 0,004`, kiểm độ rộng thật `real_span ≤ (L, W)` ngay trên luồng tiến trình và tịnh tiến cứng toàn bộ bố cục về gốc `(0, 0)`. Đồng thời căn tâm đa giác ở `float64` để miễn nhiễm với sai số `f32` khi tọa độ gốc lệch `±10⁶ mm`.
   3. **Chính sách góc `mrr4` thích nghi + khử đối xứng quay chính xác (`sym_dedup`).** 4 góc vuông quanh hình chữ nhật bao xoay nhỏ nhất (MRR) vượt trội xoay tự do thuần trên dữ liệu thực (+36 bộ / 60 ca `dev2`, 29 thắng / 0 thua), kết hợp khử góc dư thừa đối với các mảnh có đối xứng quay chính xác 90°/180° dùng số hữu tỉ `fractions.Fraction` và thuật toán KMP tuyến tính $O(k)$ (sai số 0, không tác dụng phụ trên ca bất đối xứng), và tự động mở sang xoay tự do với mảnh chỉ lọt góc chéo.
-  4. **Nén hậu xử lý `Trans-SLP / HiGHS` `float64` (`slp_rescue.py`) cứu đơn điệu các ca sát biên.** Khi lượt biên `n = lo + 1` kết thúc sát ngưỡng (`L < real_span_x ≤ L + 45 mm`), tận dụng cửa sổ dự phòng cuối giờ (`97,55→99,35 s`) để giải quy hoạch tuyến tính tuần tự tịnh tiến thưa bằng SciPy HiGHS kết hợp `STRtree` thuần hộp bao theo lô, backtrack chọn lọc và xác minh lại strict — cứu lũy kế **`+16` bộ nguyên / `0` thua** qua 542 lượt chạy 100 s.
+  4. **Nén hậu xử lý `Trans-SLP / HiGHS` `float64` (`slp_rescue.py`) cứu đơn điệu các ca sát biên.** Khi lượt biên `n = lo + 1` kết thúc sát ngưỡng (`L < real_span_x ≤ L + 45 mm`), tận dụng cửa sổ dự phòng cuối giờ (`97,55→99,35 s`) để giải quy hoạch tuyến tính tuần tự tịnh tiến thưa bằng SciPy HiGHS kết hợp `STRtree` thuần hộp bao theo lô, backtrack chọn lọc và xác minh lại strict — cứu lũy kế **`+16` bộ nguyên / `0` thua** qua **602 lượt chạy Kaggle 100 s** (5 nhánh trên 60 ca `dev3` + 150 ca `holdout3` + 152 ca `holdout2`).
   5. **Đường dự phòng thuần Python `C1` và kiểm soát vòng đời/HMAC cứng.** Nếu thiếu `spyrrow` hoặc gặp ca biên (tròn sát `W/2`, vượt 3.000 mảnh), chuyển tức thì (`< 1 ms`) sang `C1` (`inc + rr`). Toàn bộ vòng đời dùng đồng hồ `monotonic`, IPC không chặn, `_BoundedValidator` khởi động song song, checkpoint đĩa xác thực **HMAC-SHA256**, và validator vector độc lập (`validator.py`, điểm **strict**) đảm bảo dừng cứng dưới 120 giây.
 
 ## B3. Kết quả nghiên cứu sơ khởi
@@ -79,10 +79,11 @@ Cận trên là số bộ nếu không có chút vải thừa nào, nên không 
 |---|---|---:|---:|---:|---:|---:|---:|
 | E13 · `holdout` (150 ca) | `B0-fixed` → `C1` (`inc+rr`) | 2.511 → **2.585** (+74) | 387,80M → **359,33M** (−7,3%) | 70 / 0 / 80 | — | 150/150 · 0 | 98,0 s / 1.889 MB |
 | E15/E17/E19a · `dev2` (60 ca) | `C1` → `C2` (`sparrow v2_geom`) | 1.019 → **1.117** (+98, +9,6%) | 145,57M → **105,38M** (−27,6%) | 56 / 0 / 4 | 73,04% → **80,49%** | 60/60 · 0 | 98,2 s / 312 MB |
-| E20 · `holdout2` (152 ca) | `C1` → `C2` | 2.661 → **2.900** (+239, +9,0%) | 369,52M → **276,03M** (−25,3%) | 143 / 0 / 9 (`p < 1e-40`) | 72,99% → **79,82%** (72,4–86,0%) | 152/152 · 0 | 98,4 s / 380 MB |
-| **E25 · `holdout2` (152 ca, 0 trùng `dev3`/`holdout3`)** | **`C2` → `C3.1`** | **2.900 → 2.904 (+4)** | **275,51M → 274,29M (−1,22M, −0,44%)** | **9 / 5 / 138** (`133W/19L` luật WA+time) | **79,86% → 79,95%** (72,4–87,8%) | **152/152 · 0** | **99,4 s / 474 MB** (med 97,86 s) |
+| E20 · `holdout2` (152 ca, lần dùng đầu) | `C1` → `C2` | 2.661 → **2.900** (+239, +9,0%) | 369,52M → **276,03M** (−25,3%) | 143 / 0 / 9 (`p < 1e-40`) | 72,99% → **79,82%** (72,4–86,0%) | 152/152 · 0 | 98,4 s / 380 MB |
+| E24 · `holdout3` (150 ca unseen — kết quả âm, bác `n_cont=30`) | `C2` → `C3` cũ (`4b161d5`) | 2.827 → 2.827 (+0) | 264,81M → 265,04M (+0,088%) | 9 / 9 / 132 | — | 150/150 · 0 | 99,1 s / 428 MB |
+| **E25 · `holdout2` (152 ca, đánh giá hồi quy ghép cặp)** | **`C2` → `C3.1`** | **2.900 → 2.904 (+4)** | **275,51M → 274,29M (−1,22M, −0,442%)** | **9 / 5 / 138 (`p = 0,424`)** | **79,86% → 79,95%** (72,4–87,8%) | **152/152 · 0** | **99,4 s / 474 MB** (med 97,86 s) |
 
-Tái xác minh độc lập toàn bộ 152 lời giải `C3.1` trên `holdout2`: `152/152` hợp lệ strict, `0` lỗi, `0` timeout; `slp_rescue` cứu lũy kế **`+16` bộ / `0` thua** qua 542 lượt chạy Kaggle 100 s (`E23a–d`, `E24`, `E25`). Độ tách biệt hình dạng giữa `holdout2` và `dev2`: 0 trùng bộ, chỉ 0,4% mảnh trùng fingerprint.
+*Lưu ý diễn giải trung thực:* `E20` và `E25` là hai lần chạy độc lập của `C2`; vì `holdout2` đã từng dùng ở `E20` và phép kiểm dấu `E25` cho `p = 0,424`, `E25` được báo cáo là **đánh giá hồi quy ghép cặp có hướng cải thiện dương** (thống kê phụ từng ca `WA+time`: `133W/19L`, trong khi xếp hạng chung của đề so tổng `WA_strict` toàn cục trước). Mức giảm `WA_strict` phản ánh phần diện tích vải thừa trên tấm 6 m cố định của bài thi, không đồng nhất trực tiếp với phần trăm giảm chi phí mua vải thực tế của nhà máy. Tái xác minh độc lập toàn bộ 152 lời giải `C3.1` trên `holdout2`: `152/152` hợp lệ strict, `0` lỗi, `0` timeout; `slp_rescue` cứu lũy kế **`+16` bộ / `0` thua** qua **602 lượt chạy Kaggle 100 s** (5 nhánh trên 60 ca `dev3` ở `E23a–d` + 150 ca `holdout3` ở `E24` + 152 ca `holdout2` ở `E25`). Độ tách biệt hình dạng giữa `holdout2` và `dev2`: 0 trùng bộ, chỉ 0,4% mảnh trùng fingerprint.
 
 Quá trình cải tiến ban đầu (báo cáo giai đoạn B0, chưa tái lập riêng từng bước ở môi trường mới):
 
@@ -104,6 +105,7 @@ Quá trình cải tiến ban đầu (báo cáo giai đoạn B0, chưa tái lập
 8. Umetani, S., & Murakami, S. (2022). Coordinate descent heuristics for the irregular strip packing problem of rasterized shapes. *European Journal of Operational Research*, 303(3), 1009–1026.
 9. Gardeyn, J., Vanden Berghe, G., & Wauters, T. (2025). An open-source heuristic to reboot 2D nesting research (`sparrow`, arXiv:2509.13329); và Decoupling Geometry from Optimization in 2D Irregular C&P Problems (`jagua-rs`, arXiv:2508.08341).
 10. Gillies, S. và cộng sự. Shapely: manipulation and analysis of geometric objects. https://github.com/shapely/shapely
+11. Huangfu, Q., & Hall, J. A. J. (2018). Parallelizing the dual revised simplex method (`HiGHS`). *Mathematical Programming Computation*, 10, 119–142.
 
 > Trước khi nộp, đội nên tự kiểm tra lại thông tin trích dẫn (số trang, năm).
 
@@ -115,18 +117,17 @@ Quá trình cải tiến ban đầu (báo cáo giai đoạn B0, chưa tái lập
 - *Mục tiêu:* có công cụ đánh giá đúng quy tắc chấm.
 - *Phương pháp:* thống kê 1000 bộ huấn luyện về số mảnh, số đỉnh và cận trên `⌊L·W / A_bộ⌋`. Checker khớp phép xoay cứng bằng số phức, kiểm tra nằm trong vải và khoảng cách bằng hình học vector (Shapely) với ε = 10⁻⁶.
 
-**Nội dung 2: Thuật toán xếp và nén**
-- *Mục tiêu:* tăng tỉ lệ sử dụng vải.
-- *Phương pháp:* raster bảo thủ, BLF có điểm tiếp xúc tính bằng FFT, đa khởi tạo, nén vector và nhồi thêm bộ. Đánh giá bằng tỉ lệ sử dụng và khoảng cách tới cận trên trên tập mẫu.
+**Nội dung 2: Thuật toán xếp hai tầng (`C3.1` + dự phòng `C1`) và nén hậu xử lý LP**
+- *Mục tiêu:* tối đa số bộ hoàn chỉnh và tỉ lệ sử dụng vải trong giới hạn cứng `≤ 120 s`, luôn giữ lời giải hợp lệ strict.
+- *Phương pháp:* (i) Quy đổi knapsack → chuỗi quyết định strip packing có leo thang khung chống overshoot trên lõi `sparrow` (MIT) / `jagua-rs` (MPL-2.0); (ii) thu hồi đệm mép vải `wall_reclaim` (`H_eff = W + 2·sep − 0,004`, kiểm `real_span`, tịnh tiến cứng về gốc) và căn tâm `float64`; (iii) chọn góc `mrr4` + khử đối xứng quay chính xác `Fraction`/KMP $O(k)$ + mở góc tự do cho mảnh chỉ lọt góc chéo; (iv) nén hậu xử lý `Trans-SLP/HiGHS` `float64` cứu đơn điệu các ca sát biên trong cửa sổ dự phòng cuối giờ; (v) đường dự phòng thuần Python `C1` (raster bảo thủ + FFT BLF + nén chính xác + ruin & recreate) tự kích hoạt `< 1 ms` nếu thiếu `spyrrow` hoặc gặp ca biên; toàn bộ vòng đời kiểm soát bằng đồng hồ `monotonic`, IPC không chặn và checkpoint đĩa xác thực `HMAC-SHA256`.
 
-**Nội dung 3: Website trực quan hóa**
-- *Mục tiêu:* người làm kỹ thuật giác sơ đồ tải đề, chạy, xem sơ đồ và tải kết quả.
-- *Phương pháp:* server Python và giao diện HTML/SVG.
+**Nội dung 3: Website trực quan hóa & kiểm định chất lượng (sản phẩm Tấc)**
+- *Mục tiêu:* giúp người làm kỹ thuật giác sơ đồ và Ban Giám khảo tải đề, chạy solver ngoại tuyến, xem sơ đồ cắt phóng to/thu nhỏ, kiểm định lời giải bằng `validator.py` và tải xuất JSON/SVG (đồng thời định hướng nâng cấp thêm theo dõi tiến độ trực tiếp, so sánh phương án A/B, tô sáng điểm vi phạm và mô phỏng định mức vải đơn hàng).
+- *Phương pháp:* server Python thuần + giao diện HTML/SVG hoàn toàn ngoại tuyến, tích hợp trực tiếp `validator.py` để kiểm định lời giải và hỗ trợ tải file mẫu / tải đề JSON / kiểm tra lời giải có sẵn.
 
-**Nội dung 4 (hướng phát triển):**
-- Thay bước dựng lời giải bằng tìm kiếm cục bộ dạng giảm chồng lấn (GLS/ILS) cho phần cuối tấm.
-- Thử góc xoay liên tục bằng tối ưu cục bộ.
-- Viết lại phần lõi bằng C++ hoặc Numba để tăng số lượt thử.
+**Nội dung 4 (hướng phát triển cho Vòng Chung kết 24+ giờ):**
+- Chuẩn hóa bộ giao diện mở rộng (dự kiến `ProblemSpec / SolveConfig / SolveResult / ProgressEvent`) để trong 24+ giờ Vòng Chung kết theo Điều 9 có thể triển khai nhanh các ràng buộc sản xuất thực tế do BTC công bố lúc khai mạc (vd. canh sợi/chiều vải, vùng lỗi vải, đơn hàng phối nhiều cỡ, nhiều tấm vải).
+- Khảo sát góc xoay thích nghi theo cạnh tiếp xúc/vùng lõm và tối ưu cục bộ có quay `SE(2)-SLP` cho cụm nghẽn biên.
 
 ## B6. Sản phẩm của đề tài
 

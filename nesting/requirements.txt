@@ -1,4 +1,2 @@
-numpy>=1.26
-scipy>=1.11
-shapely>=2.0
-spyrrow==0.10.0  # engine mặc định C2 (MIT, lõi jagua-rs MPL-2.0); nếu thiếu, solver tự fallback sang C1 (NumPy/SciPy/Shapely)
+-r requirements-base.txt
+spyrrow==0.10.0  # engine mặc định C3.1 (MIT; bọc sparrow 0.3.0 MIT & jagua-rs 2.0.0 MPL-2.0); nếu thiếu, cài requirements-base.txt để tự fallback < 1 ms sang C1

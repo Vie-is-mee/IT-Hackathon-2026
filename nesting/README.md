@@ -4,13 +4,23 @@ Solver cho bài toán xếp rập 2D bất quy tắc (irregular nesting): xếp 
 
 ## Cài đặt
 
-Cần Python 3.10 trở lên.
+Cần Python **3.10 trở lên** (đã kiểm nghiệm thực tế trên **Python 3.11.8** Windows và Linux Kaggle).
+
+**1. Cài đặt đầy đủ (khuyên dùng — bật engine mặc định `C3.1` với `spyrrow==0.10.0`):**
 
 ```bash
 pip install -r requirements.txt
+python scripts/smoke_check.py --require-sparrow
 ```
 
-> Nếu môi trường chấm không cài được gói `spyrrow` (wheel Rust/Python), solver tự động phát hiện trong `< 1 ms` và chuyển sang đường dự phòng thuần Python **`C1`** (chỉ cần `numpy`, `scipy`, `shapely`).
+**2. Cài đặt thuần Python (nếu môi trường chấm không cài được wheel Rust `spyrrow` hoặc chạy offline không có wheel `spyrrow`):**
+
+```bash
+pip install -r requirements-base.txt
+python scripts/smoke_check.py --force-c1
+```
+
+> Lưu ý đóng gói: tách riêng [requirements-base.txt](requirements-base.txt) (`numpy`, `scipy`, `shapely`) và [requirements.txt](requirements.txt) (`+ spyrrow==0.10.0`) để tránh việc `pip install` dừng lỗi trước khi solver kịp chạy. Khi thiếu `spyrrow`, solver tự phát hiện trong `< 1 ms` và chạy hoàn toàn bằng đường dự phòng thuần Python **`C1`**. Kiểm kê đầy đủ giấy phép bên thứ ba (`MIT`, `BSD-3-Clause`, `MPL-2.0`, `LGPL-2.1`) xem tại [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Dữ liệu huấn luyện của ban tổ chức:
 
@@ -39,7 +49,7 @@ git clone https://github.com/miqua2308/ITHackathon.git ../data/ITHackathon
 2. **Đóng góp kỹ thuật của đội trên lõi `sparrow`:**
    - **Thu hồi đệm mép vải (`wall_reclaim`):** `jagua-rs` tự chừa khoảng cách `sep` ở cả 4 mép biên (gây hao `2·sep` trên cả `W` và `L`), trong khi đề cho phép chạm mép vải. Solver chạy dải cao `H_eff = W + 2·sep − 0,004`, kiểm độ rộng thật `real_span ≤ (L, W)` trực tiếp trên luồng `ProgressQueue`, rồi tịnh tiến cứng toàn bộ bố cục về sát `(0, 0)` (bảo toàn 100% khoảng cách cặp và phép xoay cứng).
    - **Chọn góc xoay `mrr4` + khử đối xứng quay chính xác (`sym_dedup`) + mở góc chéo:** 4 góc vuông quanh hình chữ nhật bao xoay nhỏ nhất (MRR) giúp tăng mật độ mạnh so với xoay tự do thuần; các mảnh có đối xứng quay chính xác 90°/180° (kiểm toán không sai số bằng `fractions.Fraction` + KMP tuyến tính $O(k)$) được khử góc dư thừa giúp tăng tốc tìm kiếm mà không ảnh hưởng ca bất đối xứng; mảnh không vừa ở `mrr4` tự động mở sang xoay tự do.
-   - **Nén hậu xử lý `Trans-SLP / HiGHS` trong cửa sổ dự phòng ([slp_rescue.py](slp_rescue.py)):** khi lượt biên `n = lo + 1` kết thúc sát nút (`L < real_span_x ≤ L + 45 mm`), solver chạy quy hoạch tuyến tính tuần tự tịnh tiến ở `float64` (HiGHS sparse LP + `STRtree` thuần hộp bao theo lô + backtrack chọn lọc + xác minh lại strict) trong cửa sổ nhàn rỗi `97,55→99,35 s`, cứu đơn điệu thêm `+1` bộ nguyên (`+16` bộ / `0` thua qua 542 lượt Kaggle 100 s).
+   - **Nén hậu xử lý `Trans-SLP / HiGHS` trong cửa sổ dự phòng ([slp_rescue.py](slp_rescue.py)):** khi lượt biên `n = lo + 1` kết thúc sát nút (`L < real_span_x ≤ L + 45 mm`), solver chạy quy hoạch tuyến tính tuần tự tịnh tiến ở `float64` (HiGHS sparse LP + `STRtree` thuần hộp bao theo lô + backtrack chọn lọc + xác minh lại strict) trong cửa sổ nhàn rỗi `97,55→99,35 s`, cứu đơn điệu thêm `+1` bộ nguyên (`+16` bộ / `0` thua qua **602 lượt chạy Kaggle 100 s**: 5 nhánh trên 60 ca `dev3` + 150 ca `holdout3` + 152 ca `holdout2`).
    - **Chống mất chính xác `f32`, an toàn vòng đời & khôi phục HMAC (`C2.1`/`C3.1`):** căn tâm đa giác ở `float64`, `sep = 1,005 mm`, `conc = (0,01, 0,01)`, đồng hồ `monotonic` thống nhất, IPC không chặn, `_BoundedValidator` khởi động song song với rào cản `_is_fast_prep_safe`, và checkpoint đĩa xác thực **HMAC-SHA256**.
    - **Leo thang có khung chống overshoot (`bracketed escalation`):** thăm dò `n_start = 0,5·UB` có giới hạn thời gian và tự lùi khi mật độ thấp; các bước nhảy `⌊n·L/w⌋` có trần thời gian và thu hẹp khung / nhị phân `O(log)` nếu nhảy quá đà; cấp trọn ngân sách ở đúng biên `lo + 1`.
 3. **Đường dự phòng thuần Python `C1` ([solver.py](solver.py), [compact.py](compact.py)).** Raster bảo thủ (mặt nạ tròn chính xác + `safe_quad_segs`) + tương quan FFT BLF + nén chính xác từng mảnh ngay khi đặt (`Packer.run_inc`, Umetani & Murakami 2022) + `ruin_recreate` đuôi (Schrimpf et al. 2000), đa tiến trình `Process + Queue` có checkpoint và dừng cứng.
@@ -51,10 +61,15 @@ git clone https://github.com/miqua2308/ITHackathon.git ../data/ITHackathon
 |---|---|---:|---:|---:|---:|---:|---:|
 | `holdout` (150 ca, E13) | `B0-fixed` → `C1` | 2.511 → **2.585** (+74) | 387,80M → **359,33M** (−7,3%) | 70 / 0 / 80 | — | 150/150 · 0 | 1.986 → 1.889 MB |
 | `dev2` (60 ca, E15/E17/E19a) | `C1` → `C2` | 1.019 → **1.117** (+98, +9,6%) | 145,57M → **105,38M** (−27,6%) | 56 / 0 / 4 | 73,04% → **80,49%** | 60/60 · 0 | 1.733 → 312 MB |
-| `holdout2` (152 ca, E20) | `C1` → `C2` | 2.661 → **2.900** (+239, +9,0%) | 369,52M → **276,03M** (−25,3%) | 143 / 0 / 9 (`p < 1e-40`) | 72,99% → **79,82%** (72,4–86,0%) | 152/152 · 0 (wall max 98,4 s) | 1.946 → 380 MB |
-| **`holdout2` (152 ca, E25 — 0 trùng `dev3`/`holdout3`)** | **`C2` (`b0b4f4a`) → `C3.1` (`927d572`)** | **2.900 → 2.904 (+4)** | **275,51M → 274,29M (−1,22M, −0,44%)** | **9 / 5 / 138** (`133W/19L` theo luật WA+time) | **79,86% → 79,95%** (72,4–87,8%) | **152/152 · 0** (med 97,86 s, max 99,39 s) | **381 → 474 MB** |
+| `holdout2` (152 ca, E20 — lần dùng đầu) | `C1` → `C2` | 2.661 → **2.900** (+239, +9,0%) | 369,52M → **276,03M** (−25,3%) | 143 / 0 / 9 (`p < 1e-40`) | 72,99% → **79,82%** (72,4–86,0%) | 152/152 · 0 (wall max 98,4 s) | 1.946 → 380 MB |
+| `holdout3` (150 ca unseen, E24 — **kết quả âm, đã bác `n_cont=30`**) | `C2` → `C3` cũ (`4b161d5`) | 2.827 → 2.827 (+0) | 264,81M → 265,04M (+0,088%) | 9 / 9 / 132 | — | 150/150 · 0 | 325 → 428 MB |
+| **`holdout2` (152 ca, E25 — đánh giá hồi quy ghép cặp)** | **`C2` (`b0b4f4a`) → `C3.1` (`927d572`)** | **2.900 → 2.904 (+4)** | **275,51M → 274,29M (−1,22M, −0,442%)** | **9 / 5 / 138 (`p = 0,424`)** | **79,86% → 79,95%** (72,4–87,8%) | **152/152 · 0** (med 97,86 s, max 99,39 s) | **381 → 474 MB** |
 
-Tái xác minh độc lập toàn bộ 152 output `C3.1` trên `holdout2`: `152/152` hợp lệ strict, `0` lỗi, `0` timeout; `slp_rescue` cứu lũy kế **`+16` bộ / `0` thua** qua 542 lượt chạy Kaggle 100 s (`E23a–d`, `E24`, `E25`). Nhật ký đầy đủ (gồm cả kết quả âm/bác `n_cont=30` trên `E24` `holdout3`): [docs/05_DECISION_LOG.md](docs/05_DECISION_LOG.md).
+**Lưu ý diễn giải trung thực:**
+- Xếp hạng chung của đề thi dựa trên **tổng `WA_strict` nhỏ nhất trước**; thời gian chạy chỉ dùng phá hòa khi tổng `WA` chênh `< 0,01 mm²` (thống kê phụ đối đầu từng ca theo `WA+time` ở `E25`: `133W/19L`, chênh trung vị thời gian `97,86 s` vs `97,99 s`).
+- `E20` (`WA 276,03M`) và `E25` (`WA 275,51M`) là **hai lần chạy độc lập** của `C2` (cùng tổng `2.900` bộ nhưng phân bố theo từng ca khác nhau do tính ngẫu nhiên theo thời gian); tuyệt đối không lấy chéo hai baseline này để trừ nhau.
+- Vì `holdout2` đã từng dùng ở `E20` và phép kiểm dấu `E25` cho `p = 0,424` (chỉ có 14/152 ca khác biệt về `n`), `E25` được phân loại là **đánh giá hồi quy ghép cặp có hướng cải thiện dương** (chưa đủ bằng chứng thống kê độc lập để tuyên bố vượt trội chắc chắn trên mọi phân phối mới). Mức giảm `WA_strict` là phần diện tích vải thừa trên tấm cố định của đề, không đồng nhất trực tiếp với phần trăm giảm chi phí mua vải thực tế của nhà máy.
+- Tái xác minh độc lập toàn bộ 152 output `C3.1` ở `E25`: `152/152` hợp lệ strict, `0` lỗi, `0` timeout; `slp_rescue` cứu lũy kế **`+16` bộ / `0` thua** qua **602 lượt chạy Kaggle 100 s** (5 nhánh trên 60 ca `dev3` ở `E23a–d` + 150 ca `holdout3` ở `E24` + 152 ca `holdout2` ở `E25`). Nhật ký đầy đủ: [docs/05_DECISION_LOG.md](docs/05_DECISION_LOG.md).
 
 ## Cấu trúc
 
@@ -75,4 +90,4 @@ docs/               hồ sơ audit, kiến trúc, nghiên cứu, quyết định
 
 ## Kê khai sử dụng AI & mã nguồn mở
 
-Xem [AI_DISCLOSURE.md](AI_DISCLOSURE.md).
+Xem [AI_DISCLOSURE.md](AI_DISCLOSURE.md) và [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -6,8 +6,8 @@
 
 ## Bản tốt nhất đã kiểm
 - **`C3.1` (mặc định hiện hành, `927d572`, 17/12):** engine `sparrow` gia cố (`mrr4 + wall_reclaim + sep=1.005 + conc=(0.01,0.01)`) + khử đối xứng quay chính xác `Fraction` + KMP $O(k)$ (`sym_dedup`) + nén hậu xử lý `Trans-SLP/HiGHS` (`slp_rescue` `1,8 s`) + cứng hóa vòng đời/IPC/HMAC (`C2.1`) + khởi động song song `_BoundedValidator` + fallback `< 1 ms` về `C1`.
-  - **E25 · `holdout2` (152 ca không giao `dev3`/`holdout3`, Kaggle @100 s AB/BA vs frozen `C2` `b0b4f4a`):** `n = 2.904` vs `2.900` (**+4 bộ**, `9W/5L/138T`; **`133W/19L`** theo luật WA+time), `WA_strict` `275,51M → 274,29M mm²` (**−1,22M mm², −0,44%**), hiệu suất TB **79,95%** (max **87,81%**), **152/152** hợp lệ strict, `0` timeout, wall med `97,86 s` (max `99,39 s`), RSS đỉnh `473,5 MB`.
-  - Lũy kế `slp_rescue` qua 542 lượt Kaggle 100 s (`E23a–d + E24 + E25`): **`+16` bộ nguyên cứu được / `0` thua**, `542/542` hợp lệ strict, `0` timeout.
+- **E25 · `holdout2` (152 ca — đánh giá hồi quy ghép cặp, Kaggle @100 s AB/BA vs frozen `C2` `b0b4f4a`):** `n = 2.904` vs `2.900` (**+4 bộ**, `9W/5L/138T`, sign `p = 0,424` — hướng dương, chưa đủ ý nghĩa thống kê độc lập; thống kê phụ từng ca `WA+time`: `133W/19L`), `WA_strict` `275,51M → 274,29M mm²` (**−1,22M mm², −0,442%**), hiệu suất TB **79,95%** (max **87,81%**), **152/152** hợp lệ strict, `0` timeout, wall med `97,86 s` (max `99,39 s`), RSS đỉnh `473,5 MB`.
+  - Lũy kế `slp_rescue` qua **602 lượt chạy Kaggle 100 s** (5 nhánh trên 60 ca `dev3` ở `E23a–d` + 150 ca `holdout3` ở `E24` + 152 ca `holdout2` ở `E25`): **`+16` bộ nguyên cứu được / `0` thua**, `602/602` hợp lệ strict, `0` timeout.
   - Bộ test cục bộ: **`176/176` `pytest -m "not slow"` PASS** (`89,94 s`), `0 CRITICAL / 0 HIGH` qua 6 vòng kiểm toán độc lập (4 vòng `slp_rescue`, 2 vòng `C3.1`).
 - **`C2` (tag `b0b4f4a`, 16/12):** Holdout2 `2.900` vs `2.661` của `C1` (+239, 143/0/9, `p < 1e-40`). Tái lập `C2.1`: `--override '{"sp_sym_dedup": false, "sp_slp_rescue": false}'`.
 - **`C1` (tag `C1`, fallback thuần Python, rollback `--override '{"engine": "raster"}'`):** Holdout150 `2.585` vs `2.511` của `B0-fixed` (+74, 70/0).
@@ -36,6 +36,6 @@ python benchmarks/run_bench.py --run-id <ID> --solver-dir ../../wt_b0/nesting --
 3. Laptop đo: i5-1135G7 4C/8T, 7,7 GB RAM (ít RAM trống) ⇒ 4 worker.
 
 ## Blockers / cần người dùng hoặc BTC
-- Repo GitHub đã public (14/12), trùng B0. Chưa push lịch sử P0 — chờ user quyết định.
+- Đã push nhánh phụ `feat/c31-sparrow-slp` lên GitHub qua tài khoản `Vie-is-mee` (giữ nguyên `main` chờ đội tự review & merge).
 - Câu hỏi BTC ở `00 §3`.
 - Quyết định công khai repo trước 26/12 (Điều 9) — đội quyết định, không tự làm.

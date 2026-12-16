@@ -501,8 +501,8 @@ def used_length(full, res):
 # chính xác không overfit sau kiểm chứng 150 ca holdout3 E24):
 #   - `sp_sym_dedup=True`: khử đối xứng quay chính xác bằng `fractions.Fraction` + KMP O(k) (0 tác dụng phụ trên ca bất đối xứng).
 #   - `sp_slp_rescue=True` (`1.8s` trong cửa sổ dự phòng `97,55->99,35s`, chừa 0,08s đóng validator + 0,12s khôi phục đĩa
-#     trước `recover_dl=99,55s` và `dump_dl=99,90s`): Trans-SLP/HiGHS float64 cứu đơn điệu (+13 bộ / 0 ca thua qua 390 lượt
-#     Kaggle E23+E24, trong đó +6 bộ trên 150 ca unseen holdout3, 0 lỗi, 0 quá giờ).
+#     trước `recover_dl=99,55s` và `dump_dl=99,90s`): Trans-SLP/HiGHS float64 cứu đơn điệu (+16 bộ / 0 ca thua qua 602 lượt
+#     chạy Kaggle 100 s: 5 nhánh trên 60 ca dev3 + 150 ca holdout3 + 152 ca holdout2; 0 lỗi, 0 quá giờ).
 #   - Giữ nguyên `n_container_samples=50` mặc định của sparrow (loại `n_cont=30` do overfit dev3 khi xác nhận holdout3)
 #     và thu hồi đầy đủ ~1,6s thời gian spyrrow nhờ tiền xử lý nhanh có rào cản an toàn + khởi động song song tiến trình validator.
 # Tái lập C2.1:               --override '{"sp_sym_dedup": false, "sp_slp_rescue": false}'

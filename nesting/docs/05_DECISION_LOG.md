@@ -516,7 +516,7 @@ Input ở `runs_tmp/synth/` (ngoài repo): `mixed` (2 chữ nhật, chữ L, tr�
      - **Thiệt `−1,64 s` giờ chạy `spyrrow` mỗi ca so với `C2` (`b0b4f4a`):** `C3` khởi động đồng bộ `_BoundedValidator` trước Pha A (`+0,62 s` trễ đầu) và dừng `sp_hard=96,5 s` so với `C2` (`med t_end = 97,20 s`, thiệt `−1,02 s` cuối). Hai ca thua (`000646` ở `93,3 s`, `000874` ở `92,6 s`) xảy ra đúng sát cuối giờ.
 
 ### 2026-12-16 · C3.1 (`927d572`) · Hoàn nguyên `n_cont=30`, thu hồi trọn `1,6 s` giờ chạy `spyrrow` & cứng hóa 2 vòng kiểm toán — **KEEP**
-- **Thiết kế không overfit:** CHỈ giữ các đóng góp toán học chính xác (`sp_sym_dedup=True`, `sp_slp_rescue=True` với `sp_slp_max_s=1.8`, cùng nền cứng hóa `C2.1`); hoàn nguyên `n_container_samples=50` mặc định của `sparrow`.
+- **Thiết kế tối giản bảo thủ (loại `n_cont=30`):** CHỈ giữ các đóng góp toán học chính xác (`sp_sym_dedup=True`, `sp_slp_rescue=True` với `sp_slp_max_s=1.8`, cùng nền cứng hóa `C2.1`); hoàn nguyên `n_container_samples=50` mặc định của `sparrow`.
 - **Thu hồi `~1,6 s` cho `spyrrow`:**
   1. Tiền xử lý in-process (`~25 ms`) có rào cản an toàn `_is_fast_prep_safe()` (`<= 1000` tổng đỉnh, `<= 256` đỉnh/mảnh, `<= 64` mảnh, tọa độ thường `<= 1e9`, `int.bit_length() <= 40` — phủ **1000/1000** bộ dữ liệu thật; mọi đa giác răng lược/số nguyên lớn đẩy về tiến trình cô lập `val_client.prep()` kill cứng được; bỏ hoàn toàn GEOS `_ub_inflated_est` in-process).
   2. Khởi động `_BoundedValidator` bất đồng bộ song song với bước `_child` đầu tiên (tôn trọng `strict_deadline=True`).
@@ -524,19 +524,19 @@ Input ở `runs_tmp/synth/` (ngoài repo): `mixed` (2 chữ nhật, chữ L, tr�
   4. Hàm `_sparrow_deadlines()` đơn điệu nghiêm ngặt trên mọi `(time_limit, reserve)`: tại `(100, 3.0)` cấp `sp_hard=97,45 s < sp_join=97,75 s < sp_rescue=99,35 s < close<=99,43 s < recover=99,55 s < dump=99,90 s` (chừa `>= 0,12 s` cho `_recover_from_disk()`, tôn trọng `reserve > 3,05`).
 - **Kiểm toán độc lập 2 vòng (`Cold-Eyed C3.1 Diff Auditor R1 → R2`):** R1 phát hiện `1 CRITICAL / 2 HIGH / 2 MEDIUM / 2 LOW` (comb GEOS buffer in-process, `O(k^2)` sub-ULP `10**100`, `close_dl == recover_dl`, `strict_deadline` respawn, custom `reserve`), toàn bộ đã vá + viết 6 test hồi quy; R2 kết luận **`APPROVED (0 CRITICAL / 0 HIGH)`** + đánh bóng nốt `M1/M2/L1/L3`. Bộ `pytest -m "not slow"` đạt **`176/176` PASS** (`89,94 s`).
 
-### 2026-12-17 · E25 · Xác nhận một lượt 152 ca `holdout2` (0 trùng lặp `dev3`/`holdout3`): Frozen `C2` (`b0b4f4a`) vs Frozen `C3.1` (`927d572`) @ 100 s AB/BA — **ĐẠT GATE ⇒ CHỐT MẶC ĐỊNH `C3.1`**
-- **Thiết kế:** 8 kernel × 19 ca trên 4 tài khoản Kaggle CPU Xeon 4 vCPU (`khiemvn`, `nguyenminhtric`, `nguyenky2k6`, `namle90`), xác minh SHA-256 cho cả 2 nhánh, ghép cặp AB/BA xen kẽ cùng worker, **0 `--override`**.
+### 2026-12-17 · E25 · Đánh giá hồi quy ghép cặp trên 152 ca `holdout2` (0 trùng `dev3`/`holdout3`, nhưng `holdout2` đã từng dùng ở E20): Frozen `C2` (`b0b4f4a`) vs Frozen `C3.1` (`927d572`) @ 100 s AB/BA — **CHỐT MẶC ĐỊNH AN TOÀN `C3.1` (CẦN XÁC NHẬN ĐỘC LẬP TRÊN TẬP MỚI)**
+- **Thiết kế:** 8 kernel × 19 ca trên 4 tài khoản Kaggle CPU Xeon 4 vCPU (`khiemvn`, `nguyenminhtric`, `nguyenky2k6`, `namle90`), xác minh SHA-256 cho cả 2 nhánh, ghép cặp AB/BA xen kẽ cùng worker, **0 `--override`**. Lưu ý: `E20` (`WA 276,03M`) và `E25` (`WA 275,51M`) là **hai lần chạy độc lập** của `C2` (cùng tổng `2.900` bộ nhưng phân bố `n` từng ca khác nhau), không so chéo hai baseline này.
 - **Kết quả định lượng:**
   - **Hợp lệ strict / timeout:** **`152/152`** và **`0` timeout** ở cả 2 nhánh; `0` dòng lỗi/checkpoint stderr trên toàn bộ 152 log `C3.1`; tái xác minh độc lập toàn bộ 152 file JSON đầu ra `C3.1` bằng `validator.py` trên máy cục bộ đạt **`152/152` hợp lệ strict**.
-  - **Tổng `n_strict`:** `2.900 →` **`2.904` (+4 bộ)** (`9W / 5L / 138T`, sign `p = 0,424`).
+  - **Tổng `n_strict`:** `2.900 →` **`2.904` (+4 bộ)** (`9W / 5L / 138T`, phép kiểm dấu hai phía **`p = 0,424`** — hướng dương nhưng chưa đủ ý nghĩa thống kê độc lập từ sign test).
   - **Tổng `WA_strict`:** `275.506.830,0 →` **`274.289.962,6 mm²` (−1.216.867,4 mm², −0,442%)**.
   - **Hiệu suất sử dụng vải TB:** `79,86%` (`72,42–85,97%`) → **`79,95%`** (`72,42–87,81%`).
-  - **Quy tắc chấm giải (WA + tie-break thời gian khi $|\Delta\text{WA}| < 0,01$):** **`133W / 19L` (87,5% thắng đối đầu trực tiếp)** nhờ `wall med = 97,86 s` nhanh hơn `C2` (`97,99 s`, max `99,39 s`, RSS max `473,5 MB`).
+  - **Thống kê phụ đối đầu từng ca (`WA+time`):** `133W / 19L` do `wall med = 97,86 s` vs `C2` `97,99 s` (chênh `0,13 s`, max `99,39 s`, RSS max `473,5 MB`). *(Lưu ý: xếp hạng chung của đề so **tổng `WA_strict`** trước, chỉ so thời gian khi tổng `WA` chênh `< 0,01 mm²`.)*
   - **Xác nhận cân bằng giờ chạy `spyrrow`:** `spawn_requested` đầu tiên `med = 0,025 s` (giảm từ `0,62 s`), `sparrow.t` `med = 97,09 s` so với `C2` `97,10 s` (cân bằng `0,01 s`).
   - **Đóng góp từng thành phần đều dương:**
     - `C3.1_core` (không tính `slp_rescue`): **`+1` bộ** (`2.900 → 2.901`, chấm dứt hoàn toàn khoản lỗ `−6` của `C3`).
     - `sym_dedup` trên 98 ca đối xứng: **`6W/4L (+2 bộ, core=+2)`**, tied fail-w `−1,83 mm` med.
     - 54 ca bất đối xứng: **`3W/1L (+2 bộ)`** (đảo ngược hoàn toàn `2W/6L` của `C3` cũ).
     - `slp_rescue` (Trans-SLP/HiGHS): thử trên 15 ca sát nút ⇒ **cứu `+3` bộ nguyên / `0` thua** (`set_000045` `22→23` thắng trực tiếp, `set_000343` `23→24` cứu hòa, `set_000652` `38→39` thắng trực tiếp).
-- **Tổng hợp lũy kế `slp_rescue` qua toàn bộ 542 lượt chạy Kaggle 100 s (`E23a–d + E24 + E25`):** **`542/542` hợp lệ strict, `0` timeout, `0` crash, `+16` bộ nguyên cứu được / `0` ca thua**.
-- **Quyết định:** Chốt mặc định sản phẩm **`C3.1` (`927d572`)** trên `dev/p0`, đẩy nhánh phụ sạch lên GitHub qua tài khoản `Vie-is-mee` (giữ nguyên `main`), chuẩn bị nộp trước hạn `20/12/2026 23:59`.
+- **Tổng hợp lũy kế `slp_rescue` qua toàn bộ 602 lượt chạy Kaggle 100 s (5 nhánh trên 60 ca `dev3` ở `E23a–d` + 150 ca `holdout3` ở `E24` + 152 ca `holdout2` ở `E25`):** **`602/602` hợp lệ strict, `0` timeout, `0` crash, `+16` bộ nguyên cứu được / `0` ca thua** *(lưu ý `E23a–d` là 5 nhánh lặp trên cùng 60 ca `dev3`, không phải 602 ca độc lập)*.
+- **Quyết định:** Giữ `C3.1` (`927d572`) làm mốc an toàn hiện hành (do có đầy đủ cứng hóa vòng đời/HMAC + cải thiện hướng dương `WA −0,442%` + `slp_rescue` đơn điệu không thua ca nào), đồng thời tiến hành xác nhận độc lập trên tập mới chưa từng dùng và ablation cùng lõi `sparrow` trước hạn `20/12`.

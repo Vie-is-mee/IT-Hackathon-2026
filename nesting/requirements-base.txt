@@ -1,0 +1,4 @@
+# Môi trường lõi thuần Python (đường dự phòng C1 + validator + web demo; cài sạch không cần wheel Rust)
+numpy>=1.26
+scipy>=1.11
+shapely>=2.0
