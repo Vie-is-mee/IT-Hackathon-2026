@@ -71,6 +71,27 @@ DEV3_SCREEN12 = [
     ("set_000376.json", 37),
 ]
 
+# 12 ca biên dao (6000–6149 mm trên C2.1 @ 100s, 100% thuộc dev3, 0% trùng holdout3) giúp tăng 2,5x độ nhạy thống kê cho E22
+DEV3_FRONTIER12 = [
+    ("set_000364.json", 12),
+    ("set_000175.json", 16),
+    ("set_000172.json", 18),
+    ("set_000355.json", 19),
+    ("set_000152.json", 20),
+    ("set_000043.json", 23),
+    ("set_000306.json", 23),
+    ("set_000301.json", 27),
+    ("set_000674.json", 28),
+    ("set_000146.json", 29),
+    ("set_000373.json", 34),
+    ("set_000376.json", 37),
+]
+
+CASE_SETS = {
+    "screen12": DEV3_SCREEN12,
+    "frontier12": DEV3_FRONTIER12,
+}
+
 BASE_OPTS = {
     "wall_reclaim": bool(solver.DEFAULT_CFG["sp_wall_reclaim"]),
     "conc": list(solver.DEFAULT_CFG["sp_conc"]),
@@ -95,6 +116,20 @@ SUITES = {
         ("b2_cont_samp_30", "ctrl_pad0", dict(BASE_OPTS, n_container_samples=30)),
         ("b3_poly_0005", "ctrl_pad0", dict(BASE_OPTS, poly_simpl=0.0005)),
         ("b4_et_pad0", "ctrl_pad0", dict(BASE_OPTS, early_termination=True)),
+    ],
+    "samp": [
+        ("ctrl_50_25", None, dict(BASE_OPTS)),
+        ("s1_30_25", "ctrl_50_25", dict(BASE_OPTS, n_container_samples=30)),
+        ("s2_30_15", "s1_30_25", dict(BASE_OPTS, n_container_samples=30, n_focussed_samples=15)),
+        ("s3_25_15", "s2_30_15", dict(BASE_OPTS, n_container_samples=25, n_focussed_samples=15)),
+        ("s4_20_15", "s3_25_15", dict(BASE_OPTS, n_container_samples=20, n_focussed_samples=15)),
+    ],
+    "geom2": [
+        ("ctrl_geom", None, dict(BASE_OPTS)),
+        ("g1_ps0005", "ctrl_geom", dict(BASE_OPTS, poly_simpl=0.0005)),
+        ("g2_ps0002", "ctrl_geom", dict(BASE_OPTS, poly_simpl=0.0002)),
+        ("g3_conc_none", "ctrl_geom", dict(BASE_OPTS, conc=None)),
+        ("g4_ps0005_cnone", "g1_ps0005", dict(BASE_OPTS, poly_simpl=0.0005, conc=None)),
     ],
 }
 
@@ -967,6 +1002,7 @@ def _native_case_seed(fname, n_target, seed):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--suite", choices=sorted(SUITES), required=True)
+    ap.add_argument("--case-set", choices=sorted(CASE_SETS), default="screen12")
     ap.add_argument("--slice", default="0:12")
     ap.add_argument("--seeds", default="100,200")
     ap.add_argument("--wall", type=float, default=65.0)
@@ -978,7 +1014,7 @@ def main():
     a = ap.parse_args()
 
     i0, i1 = (int(x) for x in a.slice.split(":"))
-    cases = DEV3_SCREEN12[i0:i1]
+    cases = CASE_SETS[a.case_set][i0:i1]
     seeds = list(dict.fromkeys(int(x) for x in a.seeds.split(",") if x.strip()))
     # L1: từ chối ngay lịch chạy rỗng hoặc tham số ngân sách/tham số không hợp lệ trước khi tạo manifest
     if not cases or not seeds:
