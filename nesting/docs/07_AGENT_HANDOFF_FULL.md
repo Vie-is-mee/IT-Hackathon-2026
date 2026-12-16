@@ -1,6 +1,6 @@
 # 07 — HANDOFF ĐẦY ĐỦ CHO AGENT TIẾP THEO (đọc file này trước tiên)
 
-> **Cập nhật lần cuối:** 16/12/2026 ~09:40 (GMT+7) · nhánh `dev/p0` · **Đã chốt bản mặc định `C2` sau `holdout2`**
+> **Cập nhật lần cuối:** 17/12/2026 ~01:00 (GMT+7) · nhánh `dev/p0` (commit `927d572`) · **Đã chốt bản mặc định `C3.1` sau `E25` `holdout2`**
 > File này tự đủ ngữ cảnh. Các file khác: `05_DECISION_LOG.md` (nhật ký thí nghiệm chi tiết, nguồn sự thật về số liệu),
 > `06_HANDOFF_AND_STATUS.md` (tóm tắt ngắn), `02_RESEARCH_MATRIX.md` (nguồn paper R1–R10), `03_EXPERIMENT_PROTOCOL.md`.
 > Quy ước: agent nào làm tiếp thì **cập nhật mục 0, 6, 7, 8** của file này sau mỗi mốc (kết quả mới, job mới, quyết định mới).
@@ -12,13 +12,14 @@
 - **Bài toán:** xếp tối đa số **bộ rập hoàn chỉnh** lên tấm vải L×W = 6000×1500 mm, khe cắt ≥ 1 mm, xoay tự do (không lật),
   ≤ 120 s/bộ test. Điểm WA = L·W − n·A_set (nhỏ hơn tốt hơn; WA bằng nhau ⇒ chạy nhanh hơn thắng). Dùng điểm **strict**
   (1 lỗi bất kỳ ⇒ n = 0).
-- **Bản mặc định đã chốt & xác nhận holdout (tag cục bộ `C2`, 16/12):** engine `sparrow` gia cố (`sp_orient="mrr4"`, `sp_sep=1.005`, `sp_wall_reclaim=True`, `sp_conc=[0.01,0.01]`, leo thang có khung chống overshoot/mật độ thấp, căn tâm `float64`, tự mở góc `free` cho mảnh chỉ lọt góc chéo) + fallback tức thì (`< 1 ms`) sang **`C1`** (`inc + rr`) nếu thiếu `spyrrow`, vượt 3.000 mảnh hoặc tròn sát `W/2`.
-- **Kết quả xác nhận 1 lần trên `holdout2` (E20, 152 ca chưa đụng, Kaggle Xeon 4 vCPU @ 100 s AB/BA):**
-  - **`C1 → C2`:** `n_strict` **2.661 → 2.900 (+239 bộ, +8,98%)**, **143 thắng / 0 thua / 9 hòa (`p < 1e-40`)**, `WA_strict` **369,52M → 276,03M mm² (−25,30%)**, hiệu suất sử dụng vải TB **72,99% → 79,82%** (72,4–86,0%), **152/152 hợp lệ strict**, **0 timeout**, wall max **98,37 s**, RSS đỉnh **1.946 → 380 MB** (giảm 5,1×).
-  - Kiểm toán toàn bộ 152 output `C2`: `min_gap` toàn cục `1,004097 mm` (>4.000× `EPS`), biên `x ∈ [0,0005, 5999,95]`, `y ∈ [0,0005, 1499,997]`, 0 ứng viên `feas` bị loại.
-  - Kiểm tra tách biệt split: 442/442 file độc nhất (0 trùng bộ), chỉ 0,4% mảnh trùng fingerprint giữa `holdout2` và `dev2`.
-- **Lịch sử cải tiến `dev2` (60 ca):** `C1` 1.019 → `sparrow-free` 1.073 (E15) → `sparrow-mrr4` 1.111 (E17) → **`C2` (`v2_geom`) 1.117** (E19a, 80,49%, WA −27,6%; `v2_tuned` bị loại ở E19b: 1.111).
-- **Rollback:** `--override '{"engine": "raster"}'` chạy `C1`; `--override '{"engine": "raster", "inc": false, "rr": false}'` chạy `B0-fixed`.
+- **Bản mặc định đã chốt & xác nhận (`C3.1`, commit `927d572`, 17/12):** nền `C2` gia cố (`mrr4`, `sep=1.005`, `wall_reclaim=True`, `conc=[0.01,0.01]`, `n_container_samples=50`) + **khử đối xứng quay chính xác `Fraction` + KMP $O(k)$ (`sp_sym_dedup=True`)** + **nén hậu xử lý `Trans-SLP/HiGHS` `float64` (`slp_rescue.py`, `sp_slp_max_s=1.8`)** + cứng hóa vòng đời/IPC/HMAC (`C2.1`) + fast-prep an toàn `_is_fast_prep_safe` & khởi động song song `_BoundedValidator` + fallback tức thì (`< 1 ms`) sang **`C1`**.
+- **Kết quả xác nhận mới nhất — `E25` trên 152 ca `holdout2` (0 trùng `dev3`/`holdout3`, Kaggle Xeon 4 vCPU @ 100 s AB/BA, frozen `C2` `b0b4f4a` vs frozen `C3.1` `927d572`):**
+  - **`C2 → C3.1`:** `n_strict` **2.900 → 2.904 (+4 bộ)** (`9W/5L/138T`; **`133W/19L`** theo luật WA+time), `WA_strict` **275,51M → 274,29M mm² (−1,22M mm², −0,442%)**, hiệu suất TB **79,86% → 79,95%** (max **87,81%**), **152/152 hợp lệ strict** (đã tái xác minh độc lập cục bộ), **0 timeout**, wall med **97,86 s** (nhanh hơn `C2` `97,99 s`, max `99,39 s`), RSS đỉnh `473,5 MB`.
+  - Mọi thành phần đều dương trên `E25`: `C3.1_core` `+1` bộ, `sym_dedup` (98 ca đối xứng) `6W/4L (+2)`, 54 ca bất đối xứng `3W/1L (+2)`, `slp_rescue` **`+3` bộ / `0` thua** (lũy kế 542 lượt Kaggle 100 s `E23a–d + E24 + E25`: **`+16` bộ / `0` thua**, `542/542` hợp lệ strict, `0` timeout).
+  - Lưu ý trung thực về `E24` (`holdout3`, 150 ca): bản `C3` đầu (`4b161d5`, có `n_cont=30` và thiệt `−1,64 s` hạ tầng) chỉ hòa `2.827 → 2.827` (`9W/9L`, trong đó `slp_rescue` cứu `+6` bộ và `sym_dedup` `+4` bộ trên 99 ca đối xứng, nhưng `n_cont=30` + `−1,64 s` làm lõi lỗ `−6` bộ) ⇒ đã bác hoàn toàn `n_cont=30` và thu hồi trọn `1,6 s` ở `C3.1`.
+- **Kiểm định & kiểm toán:** **`176/176` `pytest -m "not slow"` PASS** (`89,94 s`); đạt **`0 CRITICAL / 0 HIGH`** qua 6 vòng kiểm toán đối kháng không ngữ cảnh (4 vòng `slp_rescue`, 2 vòng `C3.1`).
+- **Kết quả nền trước đó (`E20`, `holdout2` 152 ca):** `C1 → C2` tăng **2.661 → 2.900 (+239 bộ, 143W/0L/9T, `p < 1e-40`, WA −25,30%)**.
+- **Rollback:** `C2.1`: `--override '{"sp_sym_dedup": false, "sp_slp_rescue": false}'`; `C1`: `--override '{"engine": "raster"}'`; `B0-fixed`: `--override '{"engine": "raster", "inc": false, "rr": false}'`.
 - **Hạn:** nộp vòng loại **20/12/2026 23:59**. Mã được tag lúc hết giờ là bản chấm.
 
 ## 1. Vị trí, môi trường, quy tắc bắt buộc
@@ -128,7 +129,11 @@ Dữ liệu train (đo 15/12):
 | E17 | dev2 (60): sparrow-free vs sparrow-mrr4 (Kaggle nguyenminhtric @100 s) | **1.075 → 1.111 (+36; 29/0, p < 1e-4)**, WA −10,14%, 60/60 hợp lệ (tổng C1→mrr4: +92 bộ, 57/0/3, util 80,02%) | **mrr4 thắng tuyệt đối** |
 | E18 / E18b / E18c | hardening + 15 biến thể × 12 ca sát nút dev2 @ 60 s + phát hiện `wall_reclaim` | vá lỗi `f32` lệch tọa độ `±2e6`, `r=750`, overshoot, mật độ thấp, góc chéo; `sep=1.005`, `conc=(0.01,0.01)`, `wall_reclaim` thắng; bác warm-start/restart/`mix8`/`poly002` | tích hợp vào `v2_geom` |
 | E19a / E19b | dev2 (60) @ 100 s: E17base vs `v2_geom` (khiemvn); `v2_geom` vs `v2_tuned` (nguyenminhtric) | `v2_geom` **1.112 → 1.117 (+5, 6/1)** (lặp E19b_A: 1.116), 120/120 hợp lệ, `min_gap 1,0044`; `v2_tuned` 1.111 (−5, 1/6) | **freeze `C2 = v2_geom`**, loại `v2_tuned` |
-| **E20** | **`holdout2` (152 ca, dùng 1 lần) @ 100 s: `C1` vs `C2` (`khiemvn`, 4×38)** | **`2.661 → 2.900 (+239, +9,0%; 143/0/9, p < 1e-40)`**, WA −25,3%, util 79,82%, 152/152 hợp lệ, RSS 380 MB | **CHỐT MẶC ĐỊNH `C2`** |
+| **E20** | **`holdout2` (152 ca) @ 100 s: `C1` vs `C2` (`khiemvn`, 4×38)** | **`2.661 → 2.900 (+239, +9,0%; 143/0/9, p < 1e-40)`**, WA −25,3%, util 79,82%, 152/152 hợp lệ, RSS 380 MB | **chốt `C2`** |
+| **C2.1 / E22** | cứng hóa monotonic/IPC/HMAC + chia `dev3` (60) & `holdout3` (150) + sàng lọc `DEV3_FRONTIER12` | 150/150 test PASS; `sym_dedup` & `30/25` dương trên `dev3` | nền `C2.1` |
+| **E23a–d** | `dev3` (60 ca) @ 100 s AB/BA + tích hợp `slp_rescue` (4 vòng audit) | `C3c` `1.111 → 1.115` (+4, 6W/2L); bác `ps=0.0005` & `conc=None`; `slp_rescue` cứu `+7` bộ / `0` thua | freeze `C3` thử `holdout3` |
+| **E24** | `holdout3` (150 ca unseen) @ 100 s: frozen `C2` vs `C3` (`4b161d5`) | `2.827 → 2.827` (`9W/9L`, `slp_rescue` `+6`, `sym_dedup` `+4` trên 99 ca đối xứng; `n_cont=30` + `−1,64 s` gây lõi `−6`) | **BÁC `n_cont=30`**, sửa thành `C3.1` |
+| **E25** | **`holdout2` (152 ca, 0 trùng `dev3`/`holdout3`) @ 100 s: frozen `C2` (`b0b4f4a`) vs `C3.1` (`927d572`)** | **`2.900 → 2.904 (+4; 9W/5L; 133W/19L luật WA+time)`**, WA −1,22M (−0,44%), util **79,95%** (max 87,81%), 152/152 hợp lệ, `slp_rescue` `+3/0` | **CHỐT MẶC ĐỊNH `C3.1`** |
 
 Bài học rút ra:
 1. Đo chẩn đoán trước khi tinh chỉnh. Chẩn đoán "1–2 lượt greedy" mới cho thấy tinh chỉnh tham số là đường cụt.
@@ -167,17 +172,20 @@ Biến thể trong `sparrow_params.py`:
 | E18b / E18c | khiemvn / nguyenminhtric `nest-e18{b,c}-sweep-p1..3` | 12 ca sát nút dev2 × 15 biến thể @ 60 s | 16/12 00:54 | **XONG, đã ghi log** | `results/exp/E18b_sweep.jsonl`, `E18c_sweep.jsonl` |
 | E19a | khiemvn `nest-e19a-geom-dev2-p1/p2/p3` | dev2 3 × 20 ca @ 100 s AB/BA: E17_B base vs `v2_geom` | 16/12 01:41 | **XONG, đã gộp + ghi log (1.112 → 1.117, 6/1)** | `E19a_A_e17base_dev2_t100`, `E19a_B_v2geom_dev2_t100` |
 | E19b | nguyenminhtric `nest-e19b-tuned-dev2-p1/p2/p3` | dev2 3 × 20 ca @ 100 s AB/BA: `v2_geom` vs `v2_tuned` | 16/12 01:41 | **XONG, đã gộp + ghi log (1.116 → 1.111, 1/6, REJECT)** | `E19b_A_v2geom_dev2_t100`, `E19b_B_v2tuned_dev2_t100` |
-| E20 | khiemvn `nest-e20-holdout2-p1/p2/p3/p4` | **HOLDOUT2 (152 ca, dùng 1 lần)** 4 × 38 ca @ 100 s AB/BA: `C1` vs freeze `C2` (`v2_geom`) | 16/12 03:00 | **XONG, đã gộp + audit 152/152 + chốt `C2`** | `E20_A_c1_holdout2_t100`, `E20_B_c2_holdout2_t100` |
+| E20 | khiemvn `nest-e20-holdout2-p1/p2/p3/p4` | **HOLDOUT2 (152 ca)** 4 × 38 ca @ 100 s AB/BA: `C1` vs freeze `C2` (`v2_geom`) | 16/12 03:00 | **XONG, đã gộp + audit 152/152 + chốt `C2`** | `E20_A/B` |
+| E22–E23d | 4 tài khoản (`khiemvn`, `nguyenminhtric`, `nguyenky2k6`, `namle90`) | Sàng lọc `DEV3_FRONTIER12` + 4 lượt đủ 60 ca `dev3` @ 100 s AB/BA | 16/12 | **XONG, đã ghi log (`05_DECISION_LOG.md`)** | `I:\tmp\kaggle_e22_out`, `kaggle_e23*_out` |
+| E24 | 4 tài khoản (8 × 18–19 ca) | **HOLDOUT3 (150 ca unseen)** @ 100 s AB/BA: frozen `C2` vs `C3` (`4b161d5`) | 16/12 | **XONG (9W/9L → bác `n_cont=30` & vá `−1,64 s` thành `C3.1`)** | `I:\tmp\kaggle_e24_out` |
+| E25 | 4 tài khoản (`nest-e25-holdout2-p1..p8`, 8 × 19 ca) | **HOLDOUT2 (152 ca, 0 trùng `dev3`/`holdout3`)** @ 100 s AB/BA: frozen `C2` (`b0b4f4a`) vs frozen `C3.1` (`927d572`) | 16/12 23:46 | **XONG, 8/8 COMPLETE, audit 152/152, chốt `C3.1` (+4 bộ, 133W/19L)** | `I:\tmp\kaggle_e25_out` |
 
 ## 7. Việc tiếp theo (trước hạn 20/12/2026 23:59)
 
-1. **Đã hoàn thành về mặt kỹ thuật (`C2`):**
-   - Đã đổi `DEFAULT_CFG` sang `C2`, giữ `C1` làm fallback `< 1 ms`, cập nhật `requirements.txt`, `README.md`, `AI_DISCLOSURE.md`, `thuyet-minh.md`, vá XSS/offline web demo, chạy toàn bộ `pytest` (145 test) và gắn tag cục bộ `C2`.
+1. **Đã hoàn thành về mặt kỹ thuật (`C3.1`, `927d572`):**
+   - Đã chốt `DEFAULT_CFG` sang `C3.1` (chỉ giữ cải tiến toán học không overfit: `sym_dedup` + `slp_rescue` + `C2.1` hardening + cân bằng giờ `spyrrow`), vượt 6 vòng kiểm toán độc lập (`0 CRITICAL / 0 HIGH`), `176/176` `pytest -m "not slow"` PASS, xác nhận dương trên 152 ca `holdout2` (`E25`), cập nhật toàn bộ tài liệu và push nhánh phụ `feat/c31-sparrow-slp` lên GitHub qua `Vie-is-mee` (không đụng `main`).
 2. **Việc của đội (không tự làm):**
+   - Review và merge nhánh phụ `feat/c31-sparrow-slp` vào `main` trước khi gắn tag nộp vòng loại `20/12/2026 23:59`.
    - Điền lại `AI_DISCLOSURE.md` theo mẫu chính thức BTC và tự rà lại từng file nguồn.
    - Chép số liệu thật từ `docs/thuyet-minh.md` vào hồ sơ đăng ký.
-   - Quyết định merge/push nhánh `dev/p0` lên GitHub (chưa push) và tạo tag nộp vòng loại.
-   - Hỏi BTC các câu hỏi mở ở `00 §3` (strict vs raw, cách đo thời gian, checker chính thức, môi trường chấm có cài được wheel `spyrrow==0.10.0` không — nếu không, solver đã có fallback tự động đã kiểm test sang `C1`).
+   - Hỏi BTC các câu hỏi mở ở `00 §3` (strict vs raw, cách đo thời gian, checker chính thức, môi trường chấm có cài được wheel `spyrrow==0.10.0` không — nếu không, solver tự fallback `< 1 ms` sang `C1`).
 3. **Hướng mở rộng nếu vào chung kết (26–27/12):**
    - Dừng sớm khi `n+1` vô vọng (tối ưu tiêu chí phụ thời gian chạy mà không giảm `n`).
    - Điểm cắm ràng buộc chung kết (canh sợi/góc hạn chế, vùng cấm lỗi vải, nhiều tấm/nhiều loại bộ) đã ghi ở `01 §6`.

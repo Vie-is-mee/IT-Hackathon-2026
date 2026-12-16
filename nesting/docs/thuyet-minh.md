@@ -30,12 +30,12 @@ Bài toán xếp hình bất quy tắc 2D (irregular nesting / strip packing) th
 ## B2. Ý tưởng khoa học, tính cấp thiết và tính mới
 
 - **Cấp thiết:** chi phí vải chiếm khoảng 60–70% giá thành sản phẩm may. Chỉ cần tăng 1–2% hiệu suất sử dụng vải đã tiết kiệm đáng kể ở quy mô công nghiệp, như tại PPJ Group, đồng thời giảm rác thải dệt may.
-- **Ý tưởng và tính mới (hệ thống 2 tầng `C2` + dự phòng `C1`):**
+- **Ý tưởng và tính mới (hệ thống 2 tầng `C3.1` + dự phòng `C1`):**
   1. **Quy đổi bài toán knapsack hoàn chỉnh → chuỗi quyết định strip packing có leo thang khung (`bracketed escalation`).** Sử dụng lõi xếp dải bất quy tắc mã nguồn mở `sparrow` (MIT) / `jagua-rs` (MPL-2.0) (Gardeyn et al., 2025) cho từng mức `n`, leo thang thích nghi từ `0,5·UB` với cơ chế tự lùi khi mật độ tối đa thấp và thu hẹp khung nhị phân `O(log)` khi bước nhảy vượt quá nghiệm tối ưu, đảm bảo không mất `n` trung gian.
   2. **Thu hồi đệm mép vải (`wall_reclaim`) và căn chỉnh độ chính xác `float64`.** Phát hiện lõi `jagua-rs` nới khoảng cách `sep` cả với 4 mép biên (gây hao `2·sep` theo cả `W` và `L` dù đề cho phép chạm mép vải); solver cấp dải cao `H_eff = W + 2·sep − 0,004`, kiểm độ rộng thật `real_span ≤ (L, W)` ngay trên luồng tiến trình và tịnh tiến cứng toàn bộ bố cục về gốc `(0, 0)`. Đồng thời căn tâm đa giác ở `float64` để miễn nhiễm với sai số `f32` khi tọa độ gốc lệch `±10⁶ mm`.
-  3. **Chính sách góc `mrr4` thích nghi.** 4 góc vuông quanh hình chữ nhật bao xoay nhỏ nhất (MRR) vượt trội xoay tự do thuần trên dữ liệu thực (+36 bộ / 60 ca `dev2`, 29 thắng / 0 thua), kết hợp tự động mở sang xoay tự do với mảnh chỉ lọt ở góc chéo (không vừa ở `mrr4`).
-  4. **Đường dự phòng thuần Python `C1` có chứng minh an toàn.** Nếu môi trường chấm không cài được `spyrrow` hoặc gặp ca biên (tròn sát `W/2`, vượt 3.000 mảnh), hệ thống chuyển tức thì (`< 1 ms`) sang raster bảo thủ (mặt nạ tròn chính xác + `safe_quad_segs`) + tương quan FFT BLF + nén chính xác từng mảnh khi đặt (Umetani & Murakami, 2022) + ruin & recreate đuôi (Schrimpf et al., 2000).
-  5. **Validator độc lập & kiểm soát thời gian cứng.** Mọi lời giải ứng viên và file JSON sau khi ghi ra đĩa (`dump` nguyên tử 9 chữ số thập phân) đều được xác minh lại bằng validator vector độc lập (`validator.py`, broad-phase AABB thật có bán kính + narrow-phase Shapely, chấm điểm **strict**), đảm bảo dừng cứng dưới giới hạn 120 giây.
+  3. **Chính sách góc `mrr4` thích nghi + khử đối xứng quay chính xác (`sym_dedup`).** 4 góc vuông quanh hình chữ nhật bao xoay nhỏ nhất (MRR) vượt trội xoay tự do thuần trên dữ liệu thực (+36 bộ / 60 ca `dev2`, 29 thắng / 0 thua), kết hợp khử góc dư thừa đối với các mảnh có đối xứng quay chính xác 90°/180° dùng số hữu tỉ `fractions.Fraction` và thuật toán KMP tuyến tính $O(k)$ (sai số 0, không tác dụng phụ trên ca bất đối xứng), và tự động mở sang xoay tự do với mảnh chỉ lọt góc chéo.
+  4. **Nén hậu xử lý `Trans-SLP / HiGHS` `float64` (`slp_rescue.py`) cứu đơn điệu các ca sát biên.** Khi lượt biên `n = lo + 1` kết thúc sát ngưỡng (`L < real_span_x ≤ L + 45 mm`), tận dụng cửa sổ dự phòng cuối giờ (`97,55→99,35 s`) để giải quy hoạch tuyến tính tuần tự tịnh tiến thưa bằng SciPy HiGHS kết hợp `STRtree` thuần hộp bao theo lô, backtrack chọn lọc và xác minh lại strict — cứu lũy kế **`+16` bộ nguyên / `0` thua** qua 542 lượt chạy 100 s.
+  5. **Đường dự phòng thuần Python `C1` và kiểm soát vòng đời/HMAC cứng.** Nếu thiếu `spyrrow` hoặc gặp ca biên (tròn sát `W/2`, vượt 3.000 mảnh), chuyển tức thì (`< 1 ms`) sang `C1` (`inc + rr`). Toàn bộ vòng đời dùng đồng hồ `monotonic`, IPC không chặn, `_BoundedValidator` khởi động song song, checkpoint đĩa xác thực **HMAC-SHA256**, và validator vector độc lập (`validator.py`, điểm **strict**) đảm bảo dừng cứng dưới 120 giây.
 
 ## B3. Kết quả nghiên cứu sơ khởi
 
@@ -72,16 +72,17 @@ Chạy trên **20 bộ** (mỗi file thứ 50 trong 1000 file, từ set_000000 �
 
 Cận trên là số bộ nếu không có chút vải thừa nào, nên không thể đạt tới. Kết quả chi tiết bản `B0` ở `results/batch.csv`, lời giải ở `results/solutions/`.
 
-### Kết quả kiểm chứng trên tập giữ riêng (held-out) sau các vòng cải tiến `B0 → C1 → C2`
+### Kết quả kiểm chứng trên tập giữ riêng (held-out) sau các vòng cải tiến `B0 → C1 → C2 → C3.1`
 Đo trên Kaggle CPU đồng nhất (Intel Xeon 2,2 GHz, 4 vCPU, `--time 100` end-to-end, ghép cặp xen kẽ AB/BA, chấm **strict** bằng `validator.py` độc lập):
 
 | Thí nghiệm / Tập kiểm chứng | So sánh | Tổng số bộ `n` | Tổng `WA_strict` (mm²) | Thắng / Thua / Hòa | Hiệu suất vải TB | Hợp lệ / Timeout | Wall max / RSS đỉnh |
 |---|---|---:|---:|---:|---:|---:|---:|
 | E13 · `holdout` (150 ca) | `B0-fixed` → `C1` (`inc+rr`) | 2.511 → **2.585** (+74) | 387,80M → **359,33M** (−7,3%) | 70 / 0 / 80 | — | 150/150 · 0 | 98,0 s / 1.889 MB |
 | E15/E17/E19a · `dev2` (60 ca) | `C1` → `C2` (`sparrow v2_geom`) | 1.019 → **1.117** (+98, +9,6%) | 145,57M → **105,38M** (−27,6%) | 56 / 0 / 4 | 73,04% → **80,49%** | 60/60 · 0 | 98,2 s / 312 MB |
-| **E20 · `holdout2` (152 ca, chạy 1 lần)** | **`C1` → `C2`** | **2.661 → 2.900 (+239, +9,0%)** | **369,52M → 276,03M (−25,3%)** | **143 / 0 / 9** (`p < 1e-40`) | **72,99% → 79,82%** (72,4–86,0%) | **152/152 · 0** | **98,4 s / 380 MB** (RAM giảm 5,1×) |
+| E20 · `holdout2` (152 ca) | `C1` → `C2` | 2.661 → **2.900** (+239, +9,0%) | 369,52M → **276,03M** (−25,3%) | 143 / 0 / 9 (`p < 1e-40`) | 72,99% → **79,82%** (72,4–86,0%) | 152/152 · 0 | 98,4 s / 380 MB |
+| **E25 · `holdout2` (152 ca, 0 trùng `dev3`/`holdout3`)** | **`C2` → `C3.1`** | **2.900 → 2.904 (+4)** | **275,51M → 274,29M (−1,22M, −0,44%)** | **9 / 5 / 138** (`133W/19L` luật WA+time) | **79,86% → 79,95%** (72,4–87,8%) | **152/152 · 0** | **99,4 s / 474 MB** (med 97,86 s) |
 
-Kiểm toán toàn bộ 152 lời giải `C2` trên `holdout2`: `152/152` hợp lệ strict, khoảng cách cặp nhỏ nhất toàn cục `1,004097 mm` (an toàn hơn 4.000× so với `ε = 10⁻⁶`). Độ tách biệt hình dạng giữa `holdout2` và `dev2`: 0 trùng bộ, chỉ 0,4% mảnh trùng fingerprint.
+Tái xác minh độc lập toàn bộ 152 lời giải `C3.1` trên `holdout2`: `152/152` hợp lệ strict, `0` lỗi, `0` timeout; `slp_rescue` cứu lũy kế **`+16` bộ / `0` thua** qua 542 lượt chạy Kaggle 100 s (`E23a–d`, `E24`, `E25`). Độ tách biệt hình dạng giữa `holdout2` và `dev2`: 0 trùng bộ, chỉ 0,4% mảnh trùng fingerprint.
 
 Quá trình cải tiến ban đầu (báo cáo giai đoạn B0, chưa tái lập riêng từng bước ở môi trường mới):
 
