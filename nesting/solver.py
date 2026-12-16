@@ -497,10 +497,14 @@ def used_length(full, res):
     return max((cx * r + ori.w for v in full.values() for (ori, cx, cy) in v), default=0.0)
 
 
-# Mặc định C2 từ 16/12/2026 (E20 holdout2 152 ca: 2.661 -> 2.900 bộ, +239 / 143 thắng / 0 thua / 9 hòa,
-# WA −25,3%, hiệu suất TB 79,82%, 152/152 hợp lệ strict, RSS đỉnh 380 MB; xem docs/05_DECISION_LOG.md):
-#   engine="sparrow" (mrr4 + wall_reclaim + sep=1.005 + conc=[0.01,0.01]); tự động rơi về C1 (inc+rr) nếu thiếu
-#   spyrrow, vượt trần 3.000 mảnh, hoặc gặp hình tròn sát biên r=750.
+# Mặc định C3 từ 16/12/2026 (nâng cấp trên nền C2 + cứng hóa vòng đời/HMAC C2.1; chọn lọc có chứng cứ thực nghiệm
+# trên dev3 E21–E23d — 480 lượt 100s trên Kaggle, 100% hợp lệ strict, 0 quá giờ:
+#   E23c dev3 60 ca vs C2.1: 1111 -> 1115 bộ (+4 bộ, 6W/2L/52T, WA −1,12%, tied fail-width −19,07 mm med / −24,87 mm mean);
+#   E23d đối đầu trực tiếp 60 ca vs conc=None: 1118 vs 1117, core 1118 vs 1115;
+#   slp_rescue Trans-SLP/HiGHS trong cửa sổ dự phòng nhàn rỗi 96,5->99,15s cứu +7 bộ / 0 thua trên E23a–d):
+#   engine="sparrow" (mrr4 + wall_reclaim + sep=1.005 + conc=[0.01,0.01] + sym_dedup + n_cont=30 + slp_rescue 2.4s);
+#   tự động rơi về C1 (inc+rr) nếu thiếu spyrrow, vượt trần 3.000 mảnh, hoặc gặp hình tròn sát biên r=750.
+# Tái lập C2.1:               --override '{"sp_sym_dedup": false, "sp_n_cont_samp": 50, "sp_slp_rescue": false}'
 # Tái lập C1 (raster+inc+rr): --override '{"engine": "raster"}'
 # Tái lập B0-fixed:           --override '{"engine": "raster", "inc": false, "rr": false}'
 DEFAULT_CFG = {
@@ -509,6 +513,10 @@ DEFAULT_CFG = {
     "sp_sep": 1.005,
     "sp_wall_reclaim": True,
     "sp_conc": [0.01, 0.01],
+    "sp_sym_dedup": True,
+    "sp_n_cont_samp": 30,
+    "sp_slp_rescue": True,
+    "sp_slp_max_s": 2.4,
     "inc": True,
     "rr": True,
 }
