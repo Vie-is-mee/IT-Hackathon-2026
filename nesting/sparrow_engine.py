@@ -1,29 +1,73 @@
-"""Engine sparrow (E15–E19): knapsack (số bộ tối đa trên tấm L x W) quy về chuỗi bài toán quyết định strip packing,
+"""Engine sparrow (E15–C2.1): knapsack (số bộ tối đa trên tấm L x W) quy về chuỗi bài toán quyết định strip packing,
 mỗi bài giải bằng sparrow (Gardeyn, Vanden Berghe, Wauters 2025, arXiv 2509.13329; MIT) qua gói Python spyrrow (MIT),
 lõi va chạm jagua-rs (MPL-2.0, dùng nguyên dạng).
 
-Đóng góp thuật toán của đội trên lõi sparrow:
+Đóng góp thuật toán & kiến trúc của đội trên lõi sparrow:
   1. Thu hồi đệm mép vải (wall-padding reclamation): jagua-rs nới khoảng cách `sep` cả với 4 mép biên (gây lãng phí
      2*sep theo cả W và L dù đề cho phép mảnh chạm mép vải). Ta chạy strip cao H_eff = W + 2*sep - 0,004 mm, kiểm độ
      rộng thật real_span <= L x W rồi tịnh tiến cứng toàn bộ bố cục vào [0, L] x [0, W] và kiểm strict validator.
-  2. Chọn góc MRR4 có kiểm tra tính lọt biên (mảnh chỉ lọt góc chéo tự mở sang xoay tự do); căn tâm đa giác ở float64
-     trước khi nạp vào jagua-rs (f32) để chống mất chính xác khi tọa độ gốc lệch ±1e6 mm.
+  2. Chọn góc MRR4 có lọc riêng góc vừa biên (tự mở sang xoay tự do khi không góc nào vừa), tùy chọn khử đối xứng quay
+     chính xác quanh trọng tâm diện tích (`sym_dedup`); căn tâm đa giác ở float64 trước khi nạp vào jagua-rs (f32).
   3. Leo thang có khung (bracketed escalation): thăm dò n_start có giới hạn thời gian + lùi tự động khi mật độ thấp;
-     chặn overshoot khi bước nhảy > lo + 1 bằng thu hẹp khung / nhị phân O(log); cấp trọn ngân sách ở đúng biên lo + 1.
-  4. Kiểm biên an toàn: hình tròn ngoại tiếp 64 cạnh (nếu vượt khổ W thì nhường ngay cho C1); mọi lời giải đều qua
-     validator.check (strict) trước khi nhận.
+     chặn overshoot khi bước nhảy > lo + 1 bằng thu hẹp khung mềm / nhị phân O(log); cấp trọn ngân sách ở đúng biên lo + 1.
+  4. C2.1 — An toàn vòng đời & thời gian cứng: đồng hồ `time.monotonic()` thống nhất cha-con, mốc deadline tuyệt đối,
+     kênh IPC không chặn (`Pipe(duplex=False)` + luồng đọc daemon trên tiến trình cha), chủ sở hữu phát tin đơn nhất
+     và `pq.drain()` cuối ở tiến trình con, bảo toàn bất biến `incumbent` trước mọi lỗi ở lượt sau, và telemetry đầy đủ.
 """
+from fractions import Fraction
+import hashlib
+import hmac
+import json
 import math
 import multiprocessing as mp
+import os
 import queue
 import threading
 import time
 
-import validator
+# Không import validator/numpy/shapely ở top-level: tiến trình con `spawn` trên Windows/Linux chỉ cần `spyrrow`,
+# cắt đáng kể thời gian spawn và RAM mỗi bước ladder.
 
-FEAS = {"ExplFeas", "CmprFeas", "Final"}
+
 MAX_ITEMS = 3000  # dữ liệu train: tối đa 1.428 mảnh ở cận trên; vượt trần => để solver dùng đường cũ
+MAX_VERTICES = 50000  # giới hạn tổng số đỉnh đa giác/bộ để tiền xử lý cha không bao giờ ăn quá ngân sách
 CIRCLE_SIDES = 64
+
+STATUS_ACCEPTED = "ACCEPTED"
+STATUS_COMPLETED_MISS = "COMPLETED_MISS"
+STATUS_DEADLINE = "DEADLINE"
+STATUS_NATIVE_ERROR = "NATIVE_ERROR"
+STATUS_SYSTEM_ERROR = "SYSTEM_ERROR"
+STATUS_CHILD_CRASH = "CHILD_CRASH"
+STATUS_IPC_ERROR = "IPC_ERROR"
+STATUS_VAL_ERROR = "VAL_ERROR"
+STATUS_INVALID = "INVALID"
+STATUS_SKIPPED = "SKIPPED"
+
+
+class _PumpIPCError(Exception):
+    """Lỗi nội bộ trong luồng pump / kênh pipe — KHÔNG được phân loại nhầm thành NATIVE_ERROR."""
+
+    def __init__(self, msg, pipe_unsafe=False):
+        super().__init__(msg)
+        self.pipe_unsafe = pipe_unsafe
+
+
+class _NativeSolverError(Exception):
+    """Lỗi hình học/hướng xoay đã định danh rõ từ spyrrow có thể phục hồi bằng fallback `orient='free'`."""
+
+
+class _SystemSolverError(Exception):
+    """Lỗi runtime/hệ thống/dữ liệu từ spyrrow (thread-pool, OOM, đa giác lỗi, panic) — KHÔNG fallback `orient='free'`."""
+
+
+def _is_recoverable_orient_error(exc):
+    """Chỉ kích hoạt fallback `orient='free'` cho đúng lỗi không dựng được vị trí ban đầu của jagua-rs/sparrow,
+    KHÔNG đánh đồng bất kỳ RuntimeError/ValueError hệ thống hay cấp phát bộ nhớ nào."""
+    if not isinstance(exc, RuntimeError):
+        return False
+    msg = str(exc).strip().lower()
+    return msg.startswith("could not construct an initial placement")
 
 
 def item_shape(p, k=CIRCLE_SIDES):
@@ -60,38 +104,223 @@ def _angle_fits(verts, deg, L, W):
     return (max(xs) - min(xs) <= L + 1e-6) and (max(ys) - min(ys) <= W + 1e-6)
 
 
-def orientations(p, mode, L=None, W=None):
-    """E16/E18: tập góc cho sparrow. free = xoay tự do (None); ortho4 = 4 góc vuông; mrr4 = 4 góc vuông quanh góc hộp bao
-    nhỏ nhất; mix8 = ortho4 ∪ mrr4. Nếu không có góc nào trong tập rời rạc đặt vừa tấm L x W => tự mở sang xoay tự do."""
+def _exact_rotational_symmetry(verts):
+    """Kiểm tra đối xứng quay chính xác tuyệt đối (sai số 0) dùng số hữu tỉ `fractions.Fraction`:
+    - Loại bỏ đỉnh trùng liên tiếp và đỉnh thẳng hàng tuyệt đối (`cross == 0` và cùng chiều).
+    - Với mọi đa giác đơn bất biến dưới quay 90° hoặc 180°, tâm hộp bao `(min+max)/2` trùng khớp toán học tuyệt đối
+      với trọng tâm diện tích (điểm bất động duy nhất của phép quay).
+    - Khớp phép quay không sai số (`(-y, x)` cho 90°, `(-x, -y)` cho 180°) bằng so sánh bằng chính xác (`==`)
+      trên một phép dịch vòng của dãy đỉnh. Mọi sai lệch bất đối xứng dù nhỏ tới 1e-15 mm đều trả 360."""
+    def _exact_frac(v):
+        # M1: giữ nguyên số nguyên chính xác vô hạn thay vì ép qua float64 làm sập tọa độ nguyên lớn
+        if isinstance(v, int) and not isinstance(v, bool):
+            return Fraction(v)
+        return Fraction.from_float(float(v))
+
+    pts = []
+    for x, y in verts:
+        p = (_exact_frac(x), _exact_frac(y))
+        if not pts or p != pts[-1]:
+            pts.append(p)
+    if len(pts) > 1 and pts[0] == pts[-1]:
+        pts.pop()
+    if len(pts) < 3:
+        return 360
+
+    clean = []
+    m = len(pts)
+    for i in range(m):
+        x0, y0 = pts[(i - 1) % m]
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % m]
+        dx1, dy1 = x1 - x0, y1 - y0
+        dx2, dy2 = x2 - x1, y2 - y1
+        if dx1 * dy2 - dy1 * dx2 == 0 and (dx1 * dx2 + dy1 * dy2) > 0:
+            continue
+        clean.append((x1, y1))
+    k = len(clean)
+    if k < 3:
+        return 360
+
+    area2 = sum(
+        clean[i][0] * clean[(i + 1) % k][1] - clean[(i + 1) % k][0] * clean[i][1]
+        for i in range(k)
+    )
+    if area2 == 0:
+        return 360
+
+    xs = [p[0] for p in clean]
+    ys = [p[1] for p in clean]
+    cx = (min(xs) + max(xs)) / 2
+    cy = (min(ys) + max(ys)) / 2
+    rel = [(x - cx, y - cy) for x, y in clean]
+
+    def _matches_shift(rot):
+        for s in range(k):
+            if all(rot[i] == rel[(i + s) % k] for i in range(k)):
+                return True
+        return False
+
+    if _matches_shift([(-y, x) for x, y in rel]):
+        return 90
+    if _matches_shift([(-x, -y) for x, y in rel]):
+        return 180
+    return 360
+
+
+def orientations(p, mode, L=None, W=None, sym_dedup=False):
+    """Tập góc cho sparrow: free (None), ortho4, mrr4, mix8.
+    - sym_dedup=True: loại bỏ góc trùng đối xứng quay chính xác (90° hoặc 180°) quanh trọng tâm diện tích.
+    - Lọc riêng các góc vừa tấm L x W; nếu không có góc rời rạc nào vừa => tự mở sang xoay tự do (None)."""
     if mode == "free":
         return None
     if p.get("circle") or "radius" in p:
         return [0.0]
+    verts = [tuple(map(float, v)) for v in p["vertices"]]
     o4 = {0.0, 90.0, 180.0, 270.0}
     if mode == "ortho4":
-        angs = sorted(o4)
+        base_angs = [0.0, 90.0, 180.0, 270.0]
     else:
-        t = mrr_angle(p["vertices"])
-        m = {round((t + 90 * k) % 360, 6) for k in range(4)}
-        angs = sorted(m | o4) if mode == "mix8" else sorted(m)
+        t = mrr_angle(verts)
+        m_list = [round((t + 90.0 * k) % 360.0, 6) for k in range(4)]
+        base_angs = sorted(set(m_list) | o4) if mode == "mix8" else m_list
+
+    if sym_dedup:
+        # M2: truyền tọa độ nguyên bản `p["vertices"]` vào `_exact_rotational_symmetry` để không mất độ chính xác số nguyên lớn
+        sym = _exact_rotational_symmetry(p["vertices"])
+        if sym in (90, 180):
+            # Khử đúng các góc tương đương tuyệt đối modulo sym (hoạt động cho cả ortho4, mrr4 và mix8
+            # trong khi vẫn giữ nguyên mọi góc lệch phân biệt của mix8)
+            dedup = []
+            seen_mod = []
+            for deg in sorted(set(base_angs)):
+                m_deg = deg % float(sym)
+                if not any(abs(m_deg - s) < 1e-9 or abs(abs(m_deg - s) - sym) < 1e-9 for s in seen_mod):
+                    seen_mod.append(m_deg)
+                    dedup.append(deg)
+            angs = sorted(dedup)
+        else:
+            angs = sorted(set(base_angs))
+    else:
+        angs = sorted(set(base_angs))
+
     if L is not None and W is not None:
-        verts = [tuple(map(float, v)) for v in p["vertices"]]
-        if not any(_angle_fits(verts, deg, L, W) for deg in angs):
+        fitting = [deg for deg in angs if _angle_fits(verts, deg, L, W)]
+        if not fitting:
             return None
+        return fitting
     return angs
 
 
-def _has_oversized_circle(inp, sep=1.02, wall_reclaim=True):
-    """Kiểm tra nhanh nếu có hình tròn lớn tới mức đa giác ngoại tiếp 64 cạnh vượt chiều cao hữu ích trong jagua-rs."""
+def _min_hull_width(verts):
+    """Độ rộng nhỏ nhất theo mọi hướng của đa giác bằng thuật toán rotating calipers tuyến tính O(m) trên bao lồi."""
+    from shapely.geometry import Polygon
+
+    hull = Polygon(verts).convex_hull
+    coords = list(hull.exterior.coords)[:-1] if hasattr(hull, "exterior") else []
+    m = len(coords)
+    if m < 3:
+        return 0.0
+    # Bảo đảm thứ tự ngược chiều kim đồng hồ (CCW) cho tích có hướng không âm
+    area2 = sum(
+        coords[i][0] * coords[(i + 1) % m][1] - coords[(i + 1) % m][0] * coords[i][1]
+        for i in range(m)
+    )
+    if area2 < 0.0:
+        coords.reverse()
+    best = float("inf")
+    j = 1
+    for i in range(m):
+        x0, y0 = coords[i]
+        x1, y1 = coords[(i + 1) % m]
+        ex, ey = x1 - x0, y1 - y0
+        elen = math.hypot(ex, ey)
+        if elen < 1e-12:
+            continue
+        cur = abs(ex * (coords[j][1] - y0) - ey * (coords[j][0] - x0))
+        steps = 0
+        while steps < m:
+            jn = (j + 1) % m
+            nxt = abs(ex * (coords[jn][1] - y0) - ey * (coords[jn][0] - x0))
+            if nxt > cur:
+                j = jn
+                cur = nxt
+                steps += 1
+            else:
+                break
+        w = cur / elen
+        if w < best:
+            best = w
+    return 0.0 if best == float("inf") else best
+
+
+def _usable_dims(L, W, sep, wall_reclaim):
+    """Kích thước hữu ích (usable_l, usable_w) đồng nhất giữa sàng lọc oversized, chuẩn bị góc và strip jagua-rs.
+    Với wall_reclaim=True: trục W bị chặn bởi H_eff = W + 2*sep - 0,004 (hữu ích W - 0,004), còn trục L mở và chấp
+    nhận real_span_x <= L + 1e-6 nên usable_l = L."""
+    if wall_reclaim and sep > 0.004:
+        return L, W - 0.004
+    return L - 2.0 * sep, W - 2.0 * sep
+
+
+def _has_oversized_circle(inp, sep=1.02, wall_reclaim=True, orient="mrr4"):
+    """Kiểm tra nhanh nếu có hình tròn vượt chiều rộng hữu ích trong jagua-rs.
+    - Trục cố định `W` (`usable_w`): bị chặn trực tiếp bởi đa giác ngoại tiếp 64 cạnh trong `jagua-rs`:
+      với `orient='free'` độ rộng nhỏ nhất là 2*(r + 1e-6*cos(pi/64)), góc cố định `[0.0]` là 2*(r/cos(pi/64) + 1e-6).
+    - Trục mở `L` (`usable_l`): khi `wall_reclaim=True`, điều kiện chấp nhận đo đúng đường kính tròn thật `2*r` (M2)."""
     L, W = float(inp["L"]), float(inp["W"])
-    usable_w = (W - 0.004) if wall_reclaim else (W - 2.0 * sep - 0.004)
-    usable_l = (L - 0.004) if wall_reclaim else (L - 2.0 * sep - 0.004)
+    usable_l, usable_w = _usable_dims(L, W, sep, wall_reclaim)
+    c_apo = math.cos(math.pi / CIRCLE_SIDES)
     for p in inp["pieces"]:
         if p.get("circle") or "radius" in p:
-            diam_circ = 2.0 * (float(p["radius"]) / math.cos(math.pi / CIRCLE_SIDES) + 1e-6)
-            if diam_circ > usable_w or diam_circ > usable_l:
+            r = float(p["radius"])
+            span_w = (2.0 * (r + 1e-6 * c_apo)) if orient == "free" else (2.0 * (r / c_apo + 1e-6))
+            span_l = (2.0 * r) if wall_reclaim else span_w
+            if span_w > usable_w or span_l > usable_l:
                 return True
     return False
+
+
+def _has_oversized_polygon(inp, sep=1.02, wall_reclaim=True, deadline=None):
+    """Kiểm tra bảo thủ bằng độ rộng bao lồi nhỏ nhất O(m): nếu mảnh không thể lọt H_eff ở bất kỳ góc nào => nhường C1."""
+    L, W = float(inp["L"]), float(inp["W"])
+    usable_l, usable_w = _usable_dims(L, W, sep, wall_reclaim)
+    for p in inp["pieces"]:
+        if deadline is not None and time.monotonic() >= deadline:
+            return False
+        if p.get("circle") or "radius" in p:
+            continue
+        verts = [tuple(map(float, v)) for v in p["vertices"]]
+        mw = _min_hull_width(verts)
+        if mw > usable_w + 1e-4 or mw > usable_l + 1e-4:
+            return True
+    return False
+
+
+def _ub_inflated_est(inp, r=0.4999, deadline=None):
+    """Ước lượng cận trên Minkowski chẩn đoán (KHÔNG dùng để cắt tỉa / dừng sớm vì buffer GEOS không chứng nhận số học).
+    Bỏ qua nếu quá hạn `deadline` hoặc tổng số đỉnh quá lớn để không ăn vào ngân sách giải."""
+    import validator
+    from shapely.geometry import Polygon
+
+    total_v = sum(len(p["vertices"]) for p in inp["pieces"] if "vertices" in p)
+    if total_v > 2000:
+        return None
+    L, W = float(inp["L"]), float(inp["W"])
+    eps = validator.EPS
+    a_outer = (L + 2.0 * eps + 2.0 * r) * (W + 2.0 * eps + 2.0 * r)
+    a_infl = 0.0
+    for p in inp["pieces"]:
+        if deadline is not None and time.monotonic() >= deadline:
+            return None
+        q = int(p["quantity"])
+        if p.get("circle") or "radius" in p:
+            a_infl += q * math.pi * (float(p["radius"]) + r) ** 2
+        else:
+            a_infl += q * Polygon(p["vertices"]).buffer(r, quad_segs=16).area
+    if a_infl <= 1e-12:
+        return 0
+    return int(math.floor(a_outer / a_infl))
 
 
 def _effective_strip_height(W, sep, wall_reclaim):
@@ -101,21 +330,44 @@ def _effective_strip_height(W, sep, wall_reclaim):
     return W
 
 
-def _make_inst(inp, n, orient, sep=1.02, wall_reclaim=True):
+def _make_inst(inp, n, orient, sep=1.02, wall_reclaim=True, sym_dedup=False, prepped=None):
     import spyrrow
     L, W = float(inp["L"]), float(inp["W"])
     H_eff = _effective_strip_height(W, sep, wall_reclaim)
-    usable_w = W - 0.004 if wall_reclaim else W - 2.0 * sep
+    if prepped is not None:
+        items = [
+            spyrrow.Item(
+                pid,
+                shp,
+                demand=n * qty,
+                allowed_orientations=None if orient == "free" else angs,
+            )
+            for (pid, shp, _circ, _rad, qty, angs) in prepped
+        ]
+        return spyrrow.StripPackingInstance("x", strip_height=H_eff, items=items)
+    usable_l, usable_w = _usable_dims(L, W, sep, wall_reclaim)
     items = [
         spyrrow.Item(
             p["id"],
             item_shape(p)[0],
             demand=n * int(p["quantity"]),
-            allowed_orientations=orientations(p, orient, L=L, W=usable_w),
+            allowed_orientations=orientations(p, orient, L=usable_l, W=usable_w, sym_dedup=sym_dedup),
         )
         for p in inp["pieces"]
     ]
     return spyrrow.StripPackingInstance("x", strip_height=H_eff, items=items)
+
+
+def _prep_pieces(inp, orient, sep, wall_reclaim, sym_dedup=False):
+    """Tiền tính hình học & góc xoay 1 lần ở tiến trình cha để tiến trình con không cần nạp shapely."""
+    L, W = float(inp["L"]), float(inp["W"])
+    usable_l, usable_w = _usable_dims(L, W, sep, wall_reclaim)
+    out = []
+    for p in inp["pieces"]:
+        shp, circ = item_shape(p)
+        angs = orientations(p, orient, L=usable_l, W=usable_w, sym_dedup=sym_dedup)
+        out.append((p["id"], shp, circ, float(p.get("radius") or 0.0), int(p["quantity"]), angs))
+    return out
 
 
 def _real_span(placed_items, meta_local):
@@ -143,9 +395,9 @@ def _real_span(placed_items, meta_local):
     return max_x - min_x, max_y - min_y
 
 
-def _make_cfg(secs, workers, sep, seed, cfg_extra, expl_frac=None, early_termination=False):
+def _make_cfg(secs_i, workers, sep, seed, cfg_extra, expl_frac=None, early_termination=False):
     import spyrrow
-    secs_i = max(1, int(secs))
+    secs_i = max(1, int(secs_i))
     if expl_frac is not None and secs_i >= 2:
         e = max(1, min(secs_i - 1, int(round(secs_i * expl_frac))))
         c = max(1, secs_i - e)
@@ -169,91 +421,382 @@ def _make_cfg(secs, workers, sep, seed, cfg_extra, expl_frac=None, early_termina
     )
 
 
-def _run_with_pump(inst, cfg, n, L, W, sep, wall_reclaim, meta_local, q, init_sol=None):
+def _run_with_pump(inst, cfg, n, L, W, sep, wall_reclaim, meta_local, conn, t0_parent, init_sol=None,
+                   on_solve_enter=None, meta_out=None):
+    """Chạy `inst.solve()` với tách biệt hoàn toàn khóa trạng thái (`state_lock` chỉ chạm RAM, không bao giờ gọi IPC)
+    và phát tin đơn chủ sở hữu: `pump()` tự phát trong lúc giải; luồng chính chỉ xả `pq.drain()` cuối và phát nghiệm
+    sau khi `th.join()` xác nhận `pump()` đã dừng hẳn (nếu `pump()` quá hạn -> ném `_PumpIPCError`, không treo khóa)."""
     import spyrrow
+
+    RT_EXPL_FEAS = spyrrow.ReportType.ExplFeas
+    RT_CMPR_FEAS = spyrrow.ReportType.CmprFeas
+    RT_FINAL = spyrrow.ReportType.Final
+    FEAS_ENUMS = (RT_EXPL_FEAS, RT_CMPR_FEAS, RT_FINAL)
+
     pq = spyrrow.ProgressQueue()
     done = threading.Event()
-    check_thresh = L + (2.0 * sep + 4.0 if wall_reclaim else 0.0)
+    state_lock = threading.Lock()
+    state = {
+        "closed": False,
+        "wbest_valid_h": float("inf"),
+        "w_emitted": float("inf"),
+        "wfeas": float("inf"),
+        "last_prog_t": 0.0,
+        "last_feas_t": 0.0,
+        "n_feas_events": 0,
+        "first_expl_feas": None,
+        "first_cmpr_feas": None,
+        "native_solve_entered": None,
+        "sent_enter_meta": False,
+        "native_solve_returned": None,
+        "native_solve_s": None,
+        "native_solve_ok": False,
+        "saw_native_final_report": False,
+        "n_w_suppressed": 0,
+        "pump_ipc_err": None,
+        "pump_compute_err": None,
+    }
 
-    def _eval_and_emit(sol, wbest, wfeas, last_feas_t):
-        if wall_reclaim:
-            if sol.width <= check_thresh:
+    def _msg_meta_locked(is_final=False, feas_emitted_t=None, feas_observed_t=None, returned_sol_emitted=False):
+        md = {
+            "first_expl_feas": state["first_expl_feas"],
+            "first_cmpr_feas": state["first_cmpr_feas"],
+            "n_feas": state["n_feas_events"],
+            "native_solve_entered": state["native_solve_entered"],
+            # M2: chỉ đánh dấu `is_final=True` khi thực sự nhận được `ReportType.Final` từ native ProgressQueue
+            "is_final": bool(is_final or state["saw_native_final_report"]),
+            "returned_sol_emitted": bool(returned_sol_emitted),
+            "n_w_suppressed": int(state["n_w_suppressed"]),
+        }
+        if math.isfinite(state["wbest_valid_h"]):
+            md["native_min_w"] = float(state["wbest_valid_h"])
+        if feas_emitted_t is not None:
+            md["feas_emitted_t"] = feas_emitted_t
+        if feas_observed_t is not None:
+            md["feas_observed_t"] = feas_observed_t
+        if state["native_solve_returned"] is not None:
+            md["solve_returned"] = state["native_solve_returned"]
+            md["native_solve_ok"] = bool(state["native_solve_ok"])
+        if state["native_solve_s"] is not None:
+            md["native_solve_s"] = state["native_solve_s"]
+        return md
+
+    def _collect_msgs_locked(events, force_emit_feas=False):
+        """Thu thập danh sách bản tin cần gửi trong RAM dưới `state_lock` (tuyệt đối không gọi `conn.send()` ở đây).
+        H1: `ReportType.Final` và tail drain (`force_emit_feas=True`) luôn được miễn bộ tiết lưu 0,5s / 1e-4 mm."""
+        msgs = []
+        if state["closed"]:
+            return msgs
+        for rt, sol in events:
+            if rt not in FEAS_ENUMS:
+                continue
+            now = time.monotonic()
+            rel = round(now - t0_parent, 3)
+            state["n_feas_events"] += 1
+            if rt == RT_EXPL_FEAS and state["first_expl_feas"] is None:
+                state["first_expl_feas"] = rel
+            elif rt == RT_CMPR_FEAS and state["first_cmpr_feas"] is None:
+                state["first_cmpr_feas"] = rel
+            is_fin = (rt == RT_FINAL)
+            if is_fin:
+                state["saw_native_final_report"] = True
+
+            if wall_reclaim:
                 sx, sy = _real_span(sol.placed_items, meta_local)
-                if sx <= L + 1e-6 and sy <= W + 1e-6:
-                    now = time.time()
-                    if sx < wfeas - 1e-4 or now - last_feas_t >= 0.5:
-                        wfeas = min(wfeas, sx)
-                        last_feas_t = now
-                        q.put(("feas", n, sx, [(pi.id, pi.rotation, pi.translation) for pi in sol.placed_items]))
-                    return wbest, wfeas, last_feas_t, True
-                if sx < wbest - 0.5:
-                    wbest = sx
-                    q.put(("prog", n, sx, None))
-                return wbest, wfeas, last_feas_t, False
-            est_w = max(0.0, sol.width - 2.0 * sep)
-            if est_w < wbest - 0.5:
-                wbest = est_w
-                q.put(("prog", n, est_w, None))
-            return wbest, wfeas, last_feas_t, False
-        # Đường không wall_reclaim (để đối chứng A/B chuẩn E17)
-        if sol.width <= L:
-            now = time.time()
-            if sol.width < wfeas - 1e-4 or now - last_feas_t >= 0.5:
-                wfeas = min(wfeas, sol.width)
-                last_feas_t = now
-                q.put(("feas", n, sol.width, [(pi.id, pi.rotation, pi.translation) for pi in sol.placed_items]))
-            return wbest, wfeas, last_feas_t, True
-        if sol.width < wbest - 0.5:
-            wbest = sol.width
-            q.put(("prog", n, sol.width, None))
-        return wbest, wfeas, last_feas_t, False
+                if sy > W + 1e-6:
+                    continue
+                improved_native = (sx < state["wbest_valid_h"])
+                if improved_native:
+                    state["wbest_valid_h"] = sx
+                if sx > L + 1e-6:
+                    if sx < state["w_emitted"] - 1e-6:
+                        state["w_emitted"] = sx
+                        state["last_prog_t"] = now
+                        msgs.append(("prog", n, sx, _msg_meta_locked(is_final=is_fin)))
+                    elif improved_native:
+                        state["n_w_suppressed"] += 1
+                if sx <= L + 1e-6:
+                    if is_fin or force_emit_feas or sx < state["wfeas"] - 1e-4 or now - state["last_feas_t"] >= 0.5:
+                        state["wfeas"] = min(state["wfeas"], sx)
+                        state["w_emitted"] = min(state["w_emitted"], sx)
+                        state["last_feas_t"] = now
+                        msgs.append((
+                            "feas", n, sx,
+                            [(pi.id, pi.rotation, pi.translation) for pi in sol.placed_items],
+                            _msg_meta_locked(
+                                is_final=is_fin,
+                                feas_observed_t=round(now - t0_parent, 4),
+                                feas_emitted_t=round(time.monotonic() - t0_parent, 4),
+                            ),
+                        ))
+                    elif improved_native:
+                        state["n_w_suppressed"] += 1
+                continue
+
+            sw = float(sol.width)
+            improved_native = (sw < state["wbest_valid_h"])
+            if improved_native:
+                state["wbest_valid_h"] = sw
+            if sw > L:
+                if sw < state["w_emitted"] - 1e-6:
+                    state["w_emitted"] = sw
+                    state["last_prog_t"] = now
+                    msgs.append(("prog", n, sw, _msg_meta_locked(is_final=is_fin)))
+                elif improved_native:
+                    state["n_w_suppressed"] += 1
+            if sw <= L:
+                if is_fin or force_emit_feas or sw < state["wfeas"] - 1e-4 or now - state["last_feas_t"] >= 0.5:
+                    state["wfeas"] = min(state["wfeas"], sw)
+                    state["w_emitted"] = min(state["w_emitted"], sw)
+                    state["last_feas_t"] = now
+                    msgs.append((
+                        "feas", n, sw,
+                        [(pi.id, pi.rotation, pi.translation) for pi in sol.placed_items],
+                        _msg_meta_locked(
+                            is_final=is_fin,
+                            feas_observed_t=round(now - t0_parent, 4),
+                            feas_emitted_t=round(time.monotonic() - t0_parent, 4),
+                        ),
+                    ))
+                elif improved_native:
+                    state["n_w_suppressed"] += 1
+        return msgs
+
+    def _send_with_ts(m):
+        # Đóng dấu `feas_emitted_t` ngay sát `conn.send()` để tách bạch độ trễ IPC với độ trễ dựng batch (M3)
+        if isinstance(m, tuple) and len(m) >= 5 and m[0] == "feas" and isinstance(m[4], dict):
+            m[4]["feas_emitted_t"] = round(time.monotonic() - t0_parent, 4)
+        conn.send(m)
+
+    pump_started = threading.Event()
+    pump_go = threading.Event()
 
     def pump():
-        wbest = float("inf")
-        wfeas = float("inf")
-        last_feas_t = 0.0
-        while not done.is_set():
-            for rt, sol in pq.drain():
-                name = repr(rt).split(".")[-1]
-                if not any(name.endswith(f) for f in FEAS):
-                    continue
-                wbest, wfeas, last_feas_t, _ = _eval_and_emit(sol, wbest, wfeas, last_feas_t)
-            time.sleep(0.05)
+        try:
+            pump_started.set()
+            while not done.is_set() and not pump_go.is_set():
+                pump_go.wait(0.05)
+            while not done.is_set():
+                try:
+                    events = pq.drain()
+                    if events:
+                        with state_lock:
+                            msgs = _collect_msgs_locked(events)
+                    else:
+                        msgs = ()
+                except BaseException as ce:
+                    # H1: tách biệt lỗi tính toán (`_real_span` / giải nén nghiệm) khỏi lỗi truyền tải IPC!
+                    with state_lock:
+                        state["pump_compute_err"] = f"{type(ce).__name__}: {ce}"
+                        state["closed"] = True
+                    return
+                for m in msgs:
+                    try:
+                        _send_with_ts(m)
+                    except BaseException as ie:
+                        with state_lock:
+                            state["pump_ipc_err"] = f"{type(ie).__name__}: {ie}"
+                            state["closed"] = True
+                        return
+                done.wait(0.05)
+        except BaseException as e:
+            with state_lock:
+                state["pump_compute_err"] = f"{type(e).__name__}: {e}"
+                state["closed"] = True
 
+    sol = None
+    solve_exc = None
+    pump_stuck = False
+    # H1: khởi chạy luồng `pump()` và chờ `pump_started` TRƯỚC khi gửi xác nhận `native_solve_entered`.
+    # Luồng `pump()` dừng ở `pump_go.wait()` nên luồng chính vẫn là chủ sở hữu duy nhất của `conn` khi gửi
+    # đồng bộ `native_solve_entered`, rồi gọi `pump_go.set()` và vào thẳng `inst.solve()` (tách sạch `t_native_start`).
     th = threading.Thread(target=pump, daemon=True)
-    th.start()
     try:
-        sol = inst.solve(cfg, progress=pq, initial_solution=init_sol)
-    finally:
+        th.start()
+    except Exception as e:
+        raise _PumpIPCError(f"pump_thread_start: {type(e).__name__}: {e}") from e
+    if not pump_started.wait(1.0):
         done.set()
-        th.join(1)
-    # Phát kết quả cuối (luôn kiểm span thật khi bật wall_reclaim)
-    if wall_reclaim:
-        sx, sy = _real_span(sol.placed_items, meta_local)
-        if sx <= L + 1e-6 and sy <= W + 1e-6:
-            q.put(("feas", n, sx, [(pi.id, pi.rotation, pi.translation) for pi in sol.placed_items]))
+        pump_go.set()
+        raise _PumpIPCError("pump_thread_not_started", pipe_unsafe=True)
+
+    try:
+        t_intent = time.monotonic()
+        rel_intent = round(t_intent - t0_parent, 3)
+        with state_lock:
+            state["sent_enter_meta"] = True
+        if meta_out is not None:
+            meta_out["solve_entry_intent_t"] = rel_intent
+        try:
+            if on_solve_enter is not None:
+                on_solve_enter(rel_intent)
+            else:
+                conn.send(("meta", n, 0, {"solve_entry_intent_t": rel_intent}))
+        except BaseException as me:
+            if isinstance(me, _PumpIPCError):
+                raise
+            raise _PumpIPCError(f"meta_enter_emit: {type(me).__name__}: {me}") from me
+
+        t_native_start = time.monotonic()
+        rel_native_start = round(t_native_start - t0_parent, 3)
+        with state_lock:
+            state["native_solve_entered"] = rel_native_start
+        if meta_out is not None:
+            meta_out["native_solve_entered"] = rel_native_start
+            meta_out["solve_entered"] = rel_native_start
+    except BaseException as pre_e:
+        done.set()
+        pump_go.set()
+        th.join(0.2)
+        if isinstance(pre_e, _PumpIPCError):
+            if th.is_alive():
+                pre_e.pipe_unsafe = True
+            raise
+        if th.is_alive():
+            raise _PumpIPCError(f"pre_solve_setup: {type(pre_e).__name__}: {pre_e}", pipe_unsafe=True) from pre_e
+        raise
+
+    # H1: đặt `pump_go.set()` BÊN TRONG khối `try` bảo vệ `inst.solve()` để mọi ngoại lệ sau khi giải phóng pump
+    # đều đi qua `finally` dừng/join pump và xác lập chính xác quyền sở hữu `conn` (`pump_stuck` -> `pipe_unsafe`).
+    meta_upd_err = None
+    try:
+        pump_go.set()
+        sol = inst.solve(cfg, progress=pq, initial_solution=init_sol)
+    except BaseException as e:
+        if _is_recoverable_orient_error(e):
+            solve_exc = _NativeSolverError(f"{type(e).__name__}: {e}")
         else:
-            q.put(("prog", n, sx, None))
-        return sol, sx
-    if sol.width <= L:
-        q.put(("feas", n, sol.width, [(pi.id, pi.rotation, pi.translation) for pi in sol.placed_items]))
-    else:
-        q.put(("prog", n, sol.width, None))
-    return sol, sol.width
+            solve_exc = _SystemSolverError(f"{type(e).__name__}: {e}")
+    finally:
+        # M1: bọc cập nhật siêu dữ liệu hậu `inst.solve()` riêng với khối `finally` dừng/join pump bắt buộc
+        # để không một ngoại lệ nào làm bỏ qua việc thu hồi quyền sở hữu `conn` (`pump_stuck` -> `pipe_unsafe`).
+        try:
+            t_exit = time.monotonic()
+            rel_exit = round(t_exit - t0_parent, 3)
+            dur_s = round(max(0.0, t_exit - t_native_start), 3)
+            ok_ret = (solve_exc is None)
+            with state_lock:
+                state["native_solve_returned"] = rel_exit
+                state["native_solve_s"] = dur_s
+                state["native_solve_ok"] = ok_ret
+            if meta_out is not None:
+                meta_out["solve_returned"] = rel_exit
+                meta_out["native_solve_s"] = dur_s
+                meta_out["native_solve_ok"] = ok_ret
+        except BaseException as me:
+            meta_upd_err = me
+        finally:
+            done.set()
+            pump_go.set()
+            th.join(5.0)
+            if th.is_alive():
+                # Pump bị treo (vd conn.send chặn do đầu đọc dừng): khóa closed=True ngay (không chờ khóa I/O)
+                # và KHÔNG chạm `conn` từ luồng chính để tránh ghi đồng thời hoặc treo vô hạn.
+                pump_stuck = True
+                with state_lock:
+                    state["closed"] = True
+                    if state["pump_ipc_err"] is None:
+                        state["pump_ipc_err"] = "pump_join_timeout"
+            else:
+                # Pump đã thoát hoàn toàn => luồng chính là chủ sở hữu duy nhất của cả state và conn.
+                tail_msgs = []
+                with state_lock:
+                    if not state["closed"]:
+                        try:
+                            # H1: miễn tiết lưu ở vòng xả đuôi cuối để không bỏ sót ứng viên khả thi khác biệt cuối cùng
+                            tail_msgs = _collect_msgs_locked(pq.drain(), force_emit_feas=True)
+                        except BaseException as ce:
+                            if state["pump_compute_err"] is None:
+                                state["pump_compute_err"] = f"{type(ce).__name__}: {ce}"
+                    state["closed"] = True
+                if tail_msgs and state["pump_ipc_err"] is None and state["pump_compute_err"] is None:
+                    try:
+                        for m in tail_msgs:
+                            _send_with_ts(m)
+                    except BaseException as ie:
+                        with state_lock:
+                            if state["pump_ipc_err"] is None:
+                                state["pump_ipc_err"] = f"tail_emit: {type(ie).__name__}: {ie}"
+
+    # H1: tách rạch ròi lỗi vận chuyển IPC (`_PumpIPCError` -> STATUS_IPC_ERROR) với lỗi tính toán trong pump
+    # (`_SystemSolverError` -> STATUS_SYSTEM_ERROR, giữ nguyên trong ITT và không kích hoạt fallback orient="free").
+    if state["pump_ipc_err"] is not None:
+        raise _PumpIPCError(f"pump_ipc: {state['pump_ipc_err']}", pipe_unsafe=pump_stuck)
+    if meta_upd_err is not None:
+        raise _SystemSolverError(f"post_solve_meta: {type(meta_upd_err).__name__}: {meta_upd_err}") from meta_upd_err
+    if state["pump_compute_err"] is not None:
+        raise _SystemSolverError(f"pump_compute: {state['pump_compute_err']}")
+
+    if solve_exc is not None:
+        raise solve_exc
+
+    # Pump đã dừng hẳn => tách bạch xây dựng kết quả cuối (`_SystemSolverError`, H1) với truyền tải (`_PumpIPCError`).
+    try:
+        final_msg = None
+        with state_lock:
+            # M3: cập nhật `wbest_valid_h` TRƯỚC khi gọi `_msg_meta_locked()` để `native_min_w` phản ánh cả cải thiện cuối
+            if wall_reclaim:
+                sx, sy = _real_span(sol.placed_items, meta_local)
+                if sy <= W + 1e-6:
+                    if sx < state["wbest_valid_h"]:
+                        state["wbest_valid_h"] = sx
+                    fin_md = _msg_meta_locked(is_final=False, returned_sol_emitted=True)
+                    if sx <= L + 1e-6:
+                        final_msg = (
+                            "feas", n, sx,
+                            [(pi.id, pi.rotation, pi.translation) for pi in sol.placed_items],
+                            fin_md,
+                        )
+                    else:
+                        final_msg = ("prog", n, state["wbest_valid_h"], fin_md)
+                elif math.isfinite(state["wbest_valid_h"]):
+                    # M3 + L1: vẫn phát độ rộng lịch sử tốt nhất hợp lệ theo chiều cao nếu nghiệm trả về vượt biên W,
+                    # nhưng KHÔNG gán `returned_sol_emitted=True` vì bản thân nghiệm trả về không được phát.
+                    fin_md = _msg_meta_locked(is_final=False, returned_sol_emitted=False)
+                    final_msg = ("prog", n, state["wbest_valid_h"], fin_md)
+                best_h = state["wbest_valid_h"]
+            else:
+                sw = float(sol.width)
+                if sw < state["wbest_valid_h"]:
+                    state["wbest_valid_h"] = sw
+                fin_md = _msg_meta_locked(is_final=False, returned_sol_emitted=True)
+                if sw <= L:
+                    final_msg = (
+                        "feas", n, sw,
+                        [(pi.id, pi.rotation, pi.translation) for pi in sol.placed_items],
+                        fin_md,
+                    )
+                else:
+                    final_msg = ("prog", n, state["wbest_valid_h"], fin_md)
+                best_h = state["wbest_valid_h"]
+    except BaseException as ce:
+        raise _SystemSolverError(f"final_build: {type(ce).__name__}: {ce}") from ce
+
+    try:
+        if final_msg is not None:
+            _send_with_ts(final_msg)
+        return sol, best_h, state
+    except BaseException as ie:
+        raise _PumpIPCError(f"final_emit: {type(ie).__name__}: {ie}") from ie
 
 
-def _child(inp, n, secs, workers, sep, seed, q, orient="mrr4", opts=None):
+def _child(inp, n, step_deadline, t0_parent, workers, sep, seed, conn, orient="mrr4", opts=None):
     import spyrrow
     opts = opts or {}
+    t_child_enter = time.monotonic()
     L, W = float(inp["L"]), float(inp["W"])
-    t0 = time.time()
     wall_reclaim = bool(opts.get("wall_reclaim", True))
+    sym_dedup = bool(opts.get("sym_dedup", False))
+    finish_pad = float(opts.get("finish_pad", 0.0))
+    early_term = bool(opts.get("early_termination", False))
     conc = opts.get("conc")
     poly_simpl = opts.get("poly_simpl", 0.001)
     expl_frac = opts.get("expl_frac")
     iter_lim = opts.get("iter_no_imprv_limit")
     strike_lim = opts.get("strike_limit")
-    ws_free = bool(opts.get("ws_free", False)) and orient != "free" and secs >= 12.0
+    n_cont = opts.get("n_container_samples")
+    n_foc = opts.get("n_focussed_samples")
+    ws_free = bool(opts.get("ws_free", False)) and orient != "free"
     ws_frac = float(opts.get("ws_frac", 0.65))
     ws_exact = bool(opts.get("ws_exact", False))
     ws_et = bool(opts.get("ws_et", False))
@@ -267,58 +810,196 @@ def _child(inp, n, secs, workers, sep, seed, q, orient="mrr4", opts=None):
         cfg_extra["iter_no_imprv_limit"] = int(iter_lim)
     if strike_lim is not None:
         cfg_extra["strike_limit"] = int(strike_lim)
+    if n_cont is not None:
+        cfg_extra["n_container_samples"] = int(n_cont)
+    if n_foc is not None:
+        cfg_extra["n_focussed_samples"] = int(n_foc)
 
-    meta_local = {
-        p["id"]: (*item_shape(p), float(p.get("radius") or 0.0))
-        for p in inp["pieces"]
+    meta = {
+        "child_entered": round(t_child_enter - t0_parent, 3),
+        "rem_at_child_enter": round(step_deadline - t_child_enter, 3),
+        "rem_at_child_enter_raw": float(step_deadline - t_child_enter),
+        "treatment_phase_started": True,
+        "instance_ready": None,
+        "solve_entered": None,
+        "solve_returned": None,
+        "native_solve_s": None,
+        "configured_secs": 0,
+        "expl_secs": None,
+        "cmpr_secs": None,
     }
 
+    pipe_unsafe = False
+
+    def _child_send(msg, tag):
+        """M4: mọi lỗi gửi IPC trực tiếp từ tiến trình con đều ném `_PumpIPCError` -> `STATUS_IPC_ERROR`,
+        không để rơi vào `STATUS_SYSTEM_ERROR` làm nhiễu thống kê lỗi động cơ."""
+        try:
+            conn.send(msg)
+        except BaseException as ie:
+            raise _PumpIPCError(f"{tag}: {type(ie).__name__}: {ie}") from ie
+
     try:
-        inst1 = _make_inst(inp, n, orient, sep=sep, wall_reclaim=wall_reclaim)
-        if not ws_free:
-            cfg1 = _make_cfg(secs, workers, sep, seed, cfg_extra, expl_frac=expl_frac, early_termination=False)
-            _, eff_w = _run_with_pump(inst1, cfg1, n, L, W, sep, wall_reclaim, meta_local, q)
-            q.put(("end", n, eff_w, None))
+        # H2: phát mốc bắt đầu giai đoạn khởi tạo phụ thuộc tham số TRƯỚC `_make_inst()` để E21 phân tách
+        # chính xác lỗi khởi động hạ tầng (trước điều trị) với lỗi/hết giờ trong xây dựng cấu hình điều trị.
+        _child_send(("meta", n, 0, {
+            "child_entered": meta["child_entered"],
+            "rem_at_child_enter": meta["rem_at_child_enter"],
+            "rem_at_child_enter_raw": meta["rem_at_child_enter_raw"],
+            "treatment_phase_started": True,
+        }), "child_enter_emit")
+        prepped = opts.get("_prepped")
+        if prepped is not None:
+            meta_local = {pid: (shp, circ, rad) for (pid, shp, circ, rad, _qty, _angs) in prepped}
+        else:
+            meta_local = {
+                p["id"]: (*item_shape(p), float(p.get("radius") or 0.0))
+                for p in inp["pieces"]
+            }
+        sep1 = float(opts.get("ws_sep1", sep)) if ws_free else sep
+        try:
+            inst1 = _make_inst(inp, n, orient, sep=sep1, wall_reclaim=wall_reclaim, sym_dedup=sym_dedup, prepped=prepped)
+        except BaseException as e:
+            if _is_recoverable_orient_error(e):
+                raise _NativeSolverError(f"{type(e).__name__}: {e}") from e
+            raise _SystemSolverError(f"{type(e).__name__}: {e}") from e
+        t_inst_ready = time.monotonic()
+        meta["instance_ready"] = round(t_inst_ready - t0_parent, 3)
+
+        rem_now = step_deadline - t_inst_ready
+        meta["rem_before_pad"] = round(rem_now, 3)
+        meta["rem_before_pad_raw"] = float(rem_now)
+        configured = int(math.floor(rem_now - finish_pad))
+        if configured < 1:
+            _child_send(("skipped", n, round(rem_now, 3), meta), "skipped_emit")
+            return
+
+        meta["configured_secs"] = configured
+
+        def _emit_solve_enter(t_rel_intent):
+            meta["solve_entry_intent_t"] = t_rel_intent
+            _child_send(("meta", n, configured, dict(meta)), "meta_emit")
+
+        if not ws_free or configured < 12:
+            if expl_frac is not None and configured >= 2:
+                e_s = max(1, min(configured - 1, int(round(configured * expl_frac))))
+                meta["expl_secs"] = e_s
+                meta["cmpr_secs"] = max(1, configured - e_s)
+            cfg1 = _make_cfg(configured, workers, sep1, seed, cfg_extra, expl_frac=expl_frac, early_termination=early_term)
+            _, eff_w, st = _run_with_pump(
+                inst1, cfg1, n, L, W, sep1, wall_reclaim, meta_local, conn, t0_parent,
+                on_solve_enter=_emit_solve_enter, meta_out=meta,
+            )
+            meta["solve_entered"] = st["native_solve_entered"]
+            meta["solve_returned"] = st["native_solve_returned"]
+            meta["native_solve_s"] = st["native_solve_s"]
+            meta.update(first_expl_feas=st["first_expl_feas"], first_cmpr_feas=st["first_cmpr_feas"], n_feas=st["n_feas_events"])
+            _child_send(("end", n, eff_w, meta), "end_emit")
             return
 
         # Lộ trình 2 pha tùy chọn (tắt theo mặc định sau kết quả E18b/E18c)
-        t1 = max(2, int(round(secs * ws_frac)))
-        sep1 = float(opts.get("ws_sep1", sep))
-        inst1 = _make_inst(inp, n, orient, sep=sep1, wall_reclaim=wall_reclaim)
+        t1 = max(2, int(round(configured * ws_frac)))
         cfg1 = _make_cfg(t1, workers, sep1, seed, cfg_extra, expl_frac=expl_frac, early_termination=ws_et)
-        sol1, eff_w1 = _run_with_pump(inst1, cfg1, n, L, W, sep1, wall_reclaim, meta_local, q)
-        if eff_w1 <= L:
-            q.put(("end", n, eff_w1, None))
+        sol1, eff_w1, st1 = _run_with_pump(
+            inst1, cfg1, n, L, W, sep1, wall_reclaim, meta_local, conn, t0_parent,
+            on_solve_enter=_emit_solve_enter, meta_out=meta,
+        )
+        meta["solve_entered"] = st1["native_solve_entered"]
+        meta["solve_returned"] = st1["native_solve_returned"]
+        meta["native_solve_s"] = st1["native_solve_s"]
+        if eff_w1 <= L + 1e-6:
+            meta.update(first_expl_feas=st1["first_expl_feas"], first_cmpr_feas=st1["first_cmpr_feas"], n_feas=st1["n_feas_events"])
+            _child_send(("end", n, eff_w1, meta), "end_p1_emit")
             return
 
-        rem2 = int(round(secs - (time.time() - t0)))
+        rem2 = int(math.floor(step_deadline - time.monotonic() - finish_pad))
         if rem2 < 2:
-            q.put(("end", n, eff_w1, None))
+            meta.update(first_expl_feas=st1["first_expl_feas"], first_cmpr_feas=st1["first_cmpr_feas"], n_feas=st1["n_feas_events"])
+            _child_send(("end", n, eff_w1, meta), "end_rem2_emit")
             return
 
         e2_frac = float(opts.get("ws_e2_frac", 0.2))
         sep2 = float(opts.get("ws_sep2", max(1.003, round(sep1 - 0.002, 4))))
-        inst2 = _make_inst(inp, n, "free", sep=sep2 if ws_exact else sep1, wall_reclaim=wall_reclaim)
+        inst2 = _make_inst(inp, n, "free", sep=sep2 if ws_exact else sep1, wall_reclaim=wall_reclaim, prepped=prepped)
         eff_w2 = eff_w1
+        n_feas_total = st1["n_feas_events"]
+        acc_native_s = float(st1["native_solve_s"] or 0.0)
         try:
+            # M1/M2: xóa cả `native_solve_ok` phía con + cộng dồn thời lượng mọi pha (kể cả pha lỗi trước retry)
+            meta["solve_returned"] = None
+            meta["native_solve_s"] = None
+            meta["native_solve_ok"] = False
+            _child_send(("meta", n, configured, {"phase2_started": True}), "phase2_meta_emit")
             extra2 = dict(poly_simpl_tolerance=None, narrow_concavity_cutoff=None) if ws_exact else cfg_extra
             cfg2 = _make_cfg(rem2, workers, sep2 if ws_exact else sep1, seed + 100, extra2, expl_frac=e2_frac)
-            _, eff_w2 = _run_with_pump(inst2, cfg2, n, L, W, sep2 if ws_exact else sep1, wall_reclaim, meta_local, q, init_sol=sol1)
-        except ValueError:
-            rem3 = max(1, int(round(secs - (time.time() - t0))))
-            inst2b = _make_inst(inp, n, "free", sep=sep2, wall_reclaim=wall_reclaim)
+            meta_p2 = {}
+            try:
+                _, eff_w2, st2 = _run_with_pump(
+                    inst2, cfg2, n, L, W, sep2 if ws_exact else sep1, wall_reclaim, meta_local, conn, t0_parent,
+                    init_sol=sol1, meta_out=meta_p2,
+                )
+            finally:
+                if meta_p2.get("native_solve_s") is not None:
+                    acc_native_s += float(meta_p2["native_solve_s"])
+                if meta_p2.get("solve_returned") is not None:
+                    meta["solve_returned"] = meta_p2["solve_returned"]
+                meta["native_solve_s"] = round(acc_native_s, 3)
+                meta["native_solve_ok"] = bool(meta_p2.get("native_solve_ok", False))
+            n_feas_total += st2["n_feas_events"]
+        except _NativeSolverError:
+            rem3 = int(math.floor(step_deadline - time.monotonic() - finish_pad))
+            # M4: KHÔNG nuốt `_NativeSolverError` thành `COMPLETED_MISS` khi hết thời gian retry hoặc lần retry cũng lỗi
+            if rem3 < 1:
+                raise
+            inst2b = _make_inst(inp, n, "free", sep=sep2, wall_reclaim=wall_reclaim, prepped=prepped)
+            meta_p2b = {}
             try:
                 cfg2b = _make_cfg(rem3, workers, sep2, seed + 100,
                                   dict(poly_simpl_tolerance=None, narrow_concavity_cutoff=None), expl_frac=e2_frac)
-                _, eff_w2 = _run_with_pump(inst2b, cfg2b, n, L, W, sep2, wall_reclaim, meta_local, q, init_sol=sol1)
-            except ValueError:
+                _, eff_w2, st2b = _run_with_pump(
+                    inst2b, cfg2b, n, L, W, sep2, wall_reclaim, meta_local, conn, t0_parent,
+                    init_sol=sol1, meta_out=meta_p2b,
+                )
+                n_feas_total += st2b["n_feas_events"]
+            finally:
+                if meta_p2b.get("native_solve_s") is not None:
+                    acc_native_s += float(meta_p2b["native_solve_s"])
+                if meta_p2b.get("solve_returned") is not None:
+                    meta["solve_returned"] = meta_p2b["solve_returned"]
+                meta["native_solve_s"] = round(acc_native_s, 3)
+                meta["native_solve_ok"] = bool(meta_p2b.get("native_solve_ok", False))
+        meta["n_feas"] = n_feas_total
+        _child_send(("end", n, min(eff_w1, eff_w2), meta), "end_p2_emit")
+    except _PumpIPCError as e:
+        pipe_unsafe = bool(getattr(e, "pipe_unsafe", False))
+        if not pipe_unsafe:
+            try:
+                conn.send(("err", n, STATUS_IPC_ERROR, f"{type(e).__name__}: {e}", meta))
+            except Exception:
                 pass
-        q.put(("end", n, min(eff_w1, eff_w2), None))
-    except Exception as e:
+    except _NativeSolverError as e:
         try:
-            q.put(("err", n, f"{type(e).__name__}: {e}", None))
+            conn.send(("err", n, STATUS_NATIVE_ERROR, str(e), meta))
         except Exception:
             pass
+    except _SystemSolverError as e:
+        try:
+            conn.send(("err", n, STATUS_SYSTEM_ERROR, str(e), meta))
+        except Exception:
+            pass
+    except BaseException as e:
+        # H1: ngoại lệ tính toán/hệ thống tổng quát trong tiến trình con là `STATUS_SYSTEM_ERROR`, KHÔNG gán `STATUS_IPC_ERROR`
+        try:
+            conn.send(("err", n, STATUS_SYSTEM_ERROR, f"{type(e).__name__}: {e}", meta))
+        except Exception:
+            pass
+    finally:
+        # H1: không gọi `conn.close()` khi `pipe_unsafe=True` (luồng pump còn sống/đang giữ `conn`)
+        if not pipe_unsafe:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def build_output(inp, placed, anchor_origin=False):
@@ -384,188 +1065,1793 @@ def build_output(inp, placed, anchor_origin=False):
     return {"placements": out}
 
 
-def _try_n(ctx, inp, spec, n, step_deadline, t0, workers, sep, seed, orient, opts, trace, wmin):
-    """Chạy 1 tiến trình con sparrow cho đúng số bộ n tới step_deadline.
-    Trả (status, out_or_None, w_ok_or_None, err_msg_or_None); status ∈ {'ok', 'fail', 'err'}."""
-    secs = step_deadline - time.time()
-    if secs < 0.5:
-        return "fail", None, None, None
-    wall_reclaim = bool((opts or {}).get("wall_reclaim", True))
-    q = ctx.Queue()
-    pr = ctx.Process(
-        target=_child,
-        args=(inp, n, secs, workers, sep, seed, q, orient, opts),
-        daemon=True,
-    )
-    pr.start()
-    status, best_out, best_w, err_msg = "fail", None, None, None
+def _start_proc_bounded(pr, deadline):
+    """Khởi chạy `pr.start()` trong luồng daemon có giới hạn thời gian cứng `deadline`;
+    nếu vượt hạn => trả `(False, 'start_timeout')` và tự kill tiến trình con nếu sau đó nó kịp có PID."""
+    rem = max(0.0, deadline - time.monotonic()) if deadline is not None else 10.0
+    if rem <= 0.0:
+        return False, "start_deadline_expired"
+    ev = threading.Event()
+    timed_out = threading.Event()
+    err = []
+
+    def _run():
+        try:
+            pr.start()
+            if timed_out.is_set() and pr.is_alive():
+                try:
+                    pr.kill()
+                except OSError:
+                    pass
+        except BaseException as e:
+            err.append(e)
+        finally:
+            ev.set()
+
     try:
-        while time.time() < step_deadline:
+        th = threading.Thread(target=_run, daemon=True)
+        th.start()
+    except Exception as e:
+        return False, f"start_thread:{type(e).__name__}: {e}"
+
+    if not ev.wait(timeout=rem):
+        timed_out.set()
+        try:
+            if pr.pid is not None and pr.is_alive():
+                pr.kill()
+        except Exception:
+            pass
+        return False, "start_timeout"
+    if err:
+        return False, f"{type(err[0]).__name__}: {err[0]}"
+    return True, None
+
+
+def _vcheck_out_proc(req_r, res_w):
+    """Tiến trình con kiểm định 1 dict nghiệm (nhận `(inp, out_obj, verify_serialized)` qua pipe `req_r`
+    thay vì nhét `out_obj` hàng MB vào `Process(args=...)` gây chặn ống bootstrap Windows spawn, H4/H2)."""
+    try:
+        inp, out_obj, verify_serialized = req_r.recv()
+        from validator import check as vcheck, load_json_strict
+        rep = vcheck(inp, out_obj)
+        if verify_serialized and rep["valid"] and int(rep["n_strict"]) > 0:
+            n_s = int(rep["n_strict"])
+            for maker in (lambda: _round_out_9(out_obj), lambda: out_obj):
+                try:
+                    raw_s = json.dumps(maker(), allow_nan=False)
+                    rep_s = vcheck(inp, load_json_strict(raw_s))
+                    if rep_s["valid"] and int(rep_s["n_strict"]) == n_s:
+                        rep["verified_json"] = raw_s
+                        break
+                except Exception:
+                    continue
+        res_w.send((rep, None))
+    except BaseException as e:
+        try:
+            res_w.send((None, f"{type(e).__name__}: {e}"))
+        except Exception:
+            pass
+    finally:
+        for c in (req_r, res_w):
             try:
-                kind, nn, w_or_msg, placed = q.get(timeout=min(0.5, max(0.01, step_deadline - time.time())))
+                c.close()
+            except Exception:
+                pass
+
+
+def bounded_vcheck_out(inp, out_obj, deadline, verify_serialized=False):
+    """Kiểm định 1 dict `out_obj` với hạn cứng `deadline` (kill con ngay khi quá hạn). Trả `(rep_or_None, err_or_None)`."""
+    if time.monotonic() >= deadline:
+        return None, "vcheck_out_deadline"
+    ctx = mp.get_context("spawn")
+    req_r = req_w = res_r = res_w = None
+    pr = None
+    try:
+        req_r, req_w = ctx.Pipe(duplex=False)
+        res_r, res_w = ctx.Pipe(duplex=False)
+        pr = ctx.Process(target=_vcheck_out_proc, args=(req_r, res_w), daemon=True)
+        ok, err = _start_proc_bounded(pr, deadline)
+        if not ok:
+            for c in (req_w, res_r):
+                if c is not None:
+                    try:
+                        c.close()
+                    except Exception:
+                        pass
+            return None, f"vcheck_out_start:{err}"
+    except Exception as e:
+        # H3: chuyển ngoại lệ tạo pipe/tiến trình thành lỗi kiểm định có thể hồi phục,
+        # không làm vỡ `select_valid()` và hủy toàn bộ checkpoint C1 đã thu thập!
+        for c in (req_w, res_r):
+            if c is not None:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+        return None, f"vcheck_out_setup:{type(e).__name__}: {e}"
+    finally:
+        for c in (req_r, res_w):
+            if c is not None:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+    box = {}
+    ev = threading.Event()
+
+    def _rpc():
+        try:
+            req_w.send((inp, out_obj, bool(verify_serialized)))
+            box["reply"] = res_r.recv()
+        except BaseException as e:
+            box["err"] = e
+        finally:
+            ev.set()
+
+    try:
+        try:
+            threading.Thread(target=_rpc, daemon=True).start()
+        except Exception as e:
+            return None, f"vcheck_out_thread:{type(e).__name__}: {e}"
+        rem = max(0.0, deadline - time.monotonic())
+        if not ev.wait(timeout=rem):
+            return None, "vcheck_out_timeout"
+        if "err" in box:
+            return None, f"vcheck_out_ipc:{type(box['err']).__name__}: {box['err']}"
+        if time.monotonic() > deadline:
+            return None, "vcheck_out_overtime"
+        return box["reply"]
+    finally:
+        for c in (req_w, res_r):
+            if c is not None:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+        if pr is not None:
+            try:
+                if pr.is_alive():
+                    pr.kill()
+                pr.join(min(0.05, max(0.0, deadline - time.monotonic())))
+            except Exception:
+                pass
+
+
+def _vcheck_file_proc(inp, tmp_path, res_w):
+    """Tiến trình con kiểm lại file JSON tạm (dùng bởi `solver.dump()` khi có hạn cứng `deadline`)."""
+    try:
+        from validator import check as vcheck, load_json_strict
+        with open(tmp_path, encoding="utf-8") as f:
+            rep = vcheck(inp, load_json_strict(f.read()))
+        res_w.send((bool(rep["valid"]), int(rep["n_strict"]), None))
+    except BaseException as e:
+        try:
+            res_w.send((False, 0, f"{type(e).__name__}: {e}"))
+        except Exception:
+            pass
+    finally:
+        try:
+            res_w.close()
+        except Exception:
+            pass
+
+
+def bounded_vcheck_file(inp, tmp_path, deadline):
+    """Kiểm định file JSON tạm với hạn cứng tuyệt đối `deadline` (kill tiến trình con ngay khi quá hạn).
+    Trả `(valid, n_strict, err_or_None)`."""
+    if time.monotonic() >= deadline:
+        return False, 0, "dump_vcheck_deadline"
+    ctx = mp.get_context("spawn")
+    res_r = res_w = None
+    pr = None
+    try:
+        res_r, res_w = ctx.Pipe(duplex=False)
+        pr = ctx.Process(target=_vcheck_file_proc, args=(inp, tmp_path, res_w), daemon=True)
+        ok, err = _start_proc_bounded(pr, deadline)
+        if not ok:
+            if res_r is not None:
+                try:
+                    res_r.close()
+                except Exception:
+                    pass
+            return False, 0, f"dump_vcheck_start:{err}"
+    except Exception as e:
+        if res_r is not None:
+            try:
+                res_r.close()
+            except Exception:
+                pass
+        return False, 0, f"dump_vcheck_setup:{type(e).__name__}: {e}"
+    finally:
+        if res_w is not None:
+            try:
+                res_w.close()
+            except Exception:
+                pass
+
+    box = {}
+    ev = threading.Event()
+
+    def _recv():
+        try:
+            box["reply"] = res_r.recv()
+        except BaseException as e:
+            box["err"] = e
+        finally:
+            ev.set()
+
+    try:
+        try:
+            threading.Thread(target=_recv, daemon=True).start()
+        except Exception as e:
+            return False, 0, f"dump_vcheck_thread:{type(e).__name__}: {e}"
+        rem = max(0.0, deadline - time.monotonic())
+        if not ev.wait(timeout=rem):
+            return False, 0, "dump_vcheck_timeout"
+        if "err" in box:
+            return False, 0, f"dump_vcheck_ipc:{type(box['err']).__name__}: {box['err']}"
+        if time.monotonic() > deadline:
+            return False, 0, "dump_vcheck_overtime"
+        return box["reply"]
+    finally:
+        if res_r is not None:
+            try:
+                res_r.close()
+            except Exception:
+                pass
+        if pr is not None:
+            try:
+                if pr.is_alive():
+                    pr.kill()
+                pr.join(min(0.05, max(0.0, deadline - time.monotonic())))
+            except Exception:
+                pass
+
+
+def _round_out_9(out):
+    def fmt(x):
+        return float(f"{x:.9f}")
+    ps = []
+    for p in out["placements"]:
+        q = dict(p)
+        if "vertices" in q:
+            q["vertices"] = [[fmt(x), fmt(y)] for x, y in q["vertices"]]
+        else:
+            q["center"] = [fmt(c) for c in q["center"]]
+        ps.append(q)
+    return {"placements": ps}
+
+
+def _ckpt_hmac(ckpt_key, payload_str):
+    return hmac.new(ckpt_key.encode("utf-8"), payload_str.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _read_verified_ckpt_payload(ckpt_path, ckpt_key=None):
+    """Đọc & xác thực HMAC checkpoint đĩa cho cả `_disk_ckpt_n` và phục hồi ở tầng `solver.solve()` (H1).
+    Trả `(n_sets_or_None, payload_str_or_None)`: `n_sets is None` biểu thị lỗi I/O/tài nguyên thoáng qua."""
+    if not ckpt_path:
+        return 0, None
+    try:
+        with open(ckpt_path, "rb") as cf:
+            raw_b = cf.read()
+    except FileNotFoundError:
+        return 0, None
+    except (OSError, MemoryError):
+        return None, None
+    try:
+        if ckpt_key:
+            if b"\n" not in raw_b:
+                return 0, None
+            mac_b, payload_b = raw_b.split(b"\n", 1)
+            mac = mac_b.decode("ascii").strip()
+            expected_mac = hmac.new(ckpt_key.encode("utf-8"), payload_b, hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(mac, expected_mac):
+                return 0, None
+            payload_s = payload_b.decode("utf-8")
+        else:
+            payload_s = raw_b.decode("utf-8")
+        d = json.loads(payload_s)
+        ps = d.get("placements") if isinstance(d, dict) else None
+        if not isinstance(ps, list) or not ps:
+            return 0, None
+        n_s = len({
+            p.get("set_id") for p in ps
+            if isinstance(p, dict) and isinstance(p.get("set_id"), (int, str)) and not isinstance(p.get("set_id"), bool)
+        })
+        return n_s, (payload_s if n_s > 0 else None)
+    except MemoryError:
+        return None, None
+    except (UnicodeDecodeError, ValueError, KeyError, TypeError):
+        return 0, None
+
+
+def _disk_ckpt_n(ckpt_path, ckpt_key=None):
+    """Mở trực tiếp checkpoint đĩa ở chế độ nhị phân (không gọi os.path.exists tránh nuốt lỗi I/O, H2):
+    - Trả `0` nếu tệp chưa tồn tại (`FileNotFoundError`) hoặc nội dung hỏng/sai HMAC/lỗi giải mã UTF-8.
+    - Trả `None` nếu gặp lỗi I/O/tài nguyên đọc khác (fail-safe: cấm ghi đè tệp checkpoint có thể tốt hơn)."""
+    n_s, _ = _read_verified_ckpt_payload(ckpt_path, ckpt_key=ckpt_key)
+    return n_s
+
+
+def _validator_proc(inp, req_r, res_w, ckpt_path=None, ckpt_key=None):
+    """Tiến trình cô lập (kill cứng được ở mức HĐH) phục vụ toàn bộ tiền xử lý (`validate_input`, `upper_bound`,
+    oversized, MRR/Fraction) và kiểm định strict (`check`).
+    - Giao thức xuất bản checkpoint tự phục hồi (H1): ghi `<HMAC-SHA256(ckpt_key, payload)>\\n<payload>` nguyên tử
+      lên đĩa bằng khóa bí mật `ckpt_key` của riêng lần chạy, nên ngay cả khi tiến trình bị kill trước khi kịp gửi
+      phản hồi qua pipe, `solver.dump()` vẫn xác thực mật mã và khôi phục trọn vẹn checkpoint trên đĩa.
+    - Nếu không tuần tự hóa/kiểm định lại được bản JSON của nghiệm hợp lệ (M1) -> báo lỗi `val_err` rõ ràng."""
+    try:
+        import validator
+        spec = validator.validate_input(inp)
+        ub_val = int(validator.upper_bound(spec))
+        res_w.send(("ready",))
+        while True:
+            try:
+                req = req_r.recv()
+            except EOFError:
+                break
+            if req is None:
+                break
+            op = req[0]
+            if op == "prep":
+                _op, req_id, orient, sep, wall_reclaim, sym_dedup, compute_ub = req
+                try:
+                    if ub_val <= 0:
+                        res_w.send(("prep", req_id, 0, False, None, None, None))
+                        continue
+                    oversized = _has_oversized_polygon(inp, sep=sep, wall_reclaim=wall_reclaim)
+                    prepped = None if oversized else _prep_pieces(inp, orient, sep, wall_reclaim, sym_dedup=sym_dedup)
+                    ub_est = None
+                    if compute_ub and not oversized:
+                        try:
+                            ub_est = _ub_inflated_est(inp)
+                        except Exception:
+                            ub_est = None
+                    res_w.send(("prep", req_id, ub_val, oversized, prepped, ub_est, None))
+                except Exception as e:
+                    res_w.send(("prep", req_id, ub_val, False, None, None, f"{type(e).__name__}: {e}"))
+                continue
+
+            if op == "check":
+                _op, req_id, placed, anchor_origin, expected_n, min_ckpt_n, req_ckpt = req
+                eff_ckpt = req_ckpt if req_ckpt is not None else ckpt_path
+                try:
+                    out = build_output(inp, placed, anchor_origin=anchor_origin)
+                    rep = validator.check(inp, out, spec)
+                    valid = bool(rep["valid"])
+                    n_s = int(rep["n_strict"])
+                    verified_json = None
+                    ckpt_written_n = 0
+                    reval_err = None
+                    if valid and n_s == expected_n:
+                        last_exc = None
+                        for maker in (lambda: _round_out_9(out), lambda: out):
+                            try:
+                                raw_s = json.dumps(maker(), allow_nan=False)
+                                rep_s = validator.check(inp, validator.load_json_strict(raw_s), spec)
+                                if rep_s["valid"] and int(rep_s["n_strict"]) == n_s:
+                                    verified_json = raw_s
+                                    break
+                            except Exception as se:
+                                last_exc = se
+                                continue
+                        if verified_json is None:
+                            # Không ẩn lỗi tuần tự hóa/tái kiểm định (M1)
+                            reval_err = f"serialized_revalidation_failed:{type(last_exc).__name__ if last_exc else 'invalid'}"
+                        elif eff_ckpt:
+                            disk_n = _disk_ckpt_n(eff_ckpt, ckpt_key=ckpt_key)
+                            if disk_n is not None:
+                                floor_n = max(int(min_ckpt_n or 0), disk_n)
+                                if n_s > floor_n:
+                                    try:
+                                        body = f"{_ckpt_hmac(ckpt_key, verified_json)}\n{verified_json}" if ckpt_key else verified_json
+                                        ctmp = f"{eff_ckpt}.tmp{os.getpid()}"
+                                        with open(ctmp, "w", encoding="utf-8") as cf:
+                                            cf.write(body)
+                                        os.replace(ctmp, eff_ckpt)
+                                        ckpt_written_n = n_s
+                                    except Exception:
+                                        pass
+                    if reval_err is not None:
+                        res_w.send(("check", req_id, False, 0, None, None, 0, reval_err))
+                    else:
+                        res_w.send(("check", req_id, valid, n_s, out if valid else None, verified_json, ckpt_written_n, None))
+                except Exception as e:
+                    res_w.send(("check", req_id, False, 0, None, None, 0, f"{type(e).__name__}: {e}"))
+    except BaseException:
+        pass
+    finally:
+        for c in (req_r, res_w):
+            try:
+                c.close()
+            except Exception:
+                pass
+
+
+class _BoundedValidator:
+    """Client tới tiến trình cô lập (tiền xử lý + kiểm định) với hạn cứng tuyệt đối: quá hạn là kill ngay."""
+
+    def __init__(self, ctx, inp, ckpt_path=None, ckpt_key=None):
+        self._ctx = ctx
+        self._inp = inp
+        self._ckpt_path = ckpt_path
+        self._ckpt_key = ckpt_key
+        self._proc = None
+        self._req_w = None
+        self._res_r = None
+        self._req_id = 0
+        self._ready = False
+        self._ckpt_n = 0
+
+    def reset_ckpt_floor(self):
+        """Dùng cho harness E21 khi tái sử dụng tiến trình kiểm định giữa các nhánh ở cùng `n_target`."""
+        self._ckpt_n = 0
+
+    def start(self, deadline=None):
+        self.close(join_deadline=time.monotonic(), force_kill=True)
+        req_r = req_w = res_r = res_w = None
+        try:
+            req_r, req_w = self._ctx.Pipe(duplex=False)
+            res_r, res_w = self._ctx.Pipe(duplex=False)
+            pr = self._ctx.Process(
+                target=_validator_proc,
+                args=(self._inp, req_r, res_w, self._ckpt_path, self._ckpt_key),
+                daemon=True,
+            )
+            ok, _err = _start_proc_bounded(pr, deadline)
+            if not ok:
+                for c in (req_w, res_r):
+                    try:
+                        c.close()
+                    except Exception:
+                        pass
+                return False
+            self._proc = pr
+            self._req_w = req_w
+            self._res_r = res_r
+            self._ready = False
+            return True
+        except Exception:
+            for c in (req_w, res_r):
+                if c is not None:
+                    try:
+                        c.close()
+                    except Exception:
+                        pass
+            self._proc = None
+            self._req_w = None
+            self._res_r = None
+            self._ready = False
+            return False
+        finally:
+            for c in (req_r, res_w):
+                if c is not None:
+                    try:
+                        c.close()
+                    except Exception:
+                        pass
+
+    def ensure_ready(self, timeout=10.0):
+        """Khởi động (nếu chưa sống) và chờ tín hiệu `('ready',)` trước khi bắt đầu tính giờ một lượt đo E21."""
+        dl = time.monotonic() + float(timeout)
+        if self._proc is None or not self._proc.is_alive():
+            if not self.start(deadline=dl):
+                return False
+        if self._ready:
+            return True
+        res_r = self._res_r
+        ev = threading.Event()
+        ok_box = [False]
+
+        def _wait_ready():
+            try:
+                msg = res_r.recv()
+                if msg == ("ready",):
+                    ok_box[0] = True
+            except BaseException:
+                pass
+            finally:
+                ev.set()
+
+        try:
+            threading.Thread(target=_wait_ready, daemon=True).start()
+        except Exception:
+            self.close(join_deadline=time.monotonic(), force_kill=True)
+            return False
+        rem = max(0.0, dl - time.monotonic())
+        if not ev.wait(timeout=rem) or not ok_box[0]:
+            self.close(join_deadline=time.monotonic(), force_kill=True)
+            return False
+        self._ready = True
+        return True
+
+    def _call(self, req_tuple, expected_op, rid, call_deadline, allow_respawn=True):
+        now = time.monotonic()
+        if now >= call_deadline:
+            return "timeout", None, "deadline_expired"
+        if self._proc is None or not self._proc.is_alive():
+            if not allow_respawn:
+                return "error", None, "worker_not_ready"
+            if call_deadline - now < 0.2:
+                return "timeout", None, "no_budget_to_spawn"
+            if not self.start(deadline=call_deadline):
+                return "error", None, "spawn_failed"
+        req_w, res_r = self._req_w, self._res_r
+        box = {}
+        ev = threading.Event()
+
+        def _rpc():
+            try:
+                req_w.send(req_tuple)
+                while True:
+                    reply = res_r.recv()
+                    if reply == ("ready",):
+                        self._ready = True
+                        continue
+                    if isinstance(reply, tuple) and len(reply) >= 2 and reply[0] == expected_op and reply[1] == rid:
+                        box["reply"] = reply
+                        break
+            except BaseException as e:
+                box["err"] = e
+            finally:
+                ev.set()
+
+        try:
+            threading.Thread(target=_rpc, daemon=True).start()
+        except Exception as e:
+            self.close(join_deadline=time.monotonic(), force_kill=True)
+            return "error", None, f"thread:{type(e).__name__}: {e}"
+
+        rem = max(0.0, call_deadline - time.monotonic())
+        if not ev.wait(timeout=rem):
+            self.close(join_deadline=time.monotonic(), force_kill=True)
+            return "timeout", None, "hard_timeout"
+
+        if "err" in box:
+            err = box["err"]
+            self.close(join_deadline=time.monotonic(), force_kill=True)
+            return "error", None, f"rpc:{type(err).__name__}: {err}"
+
+        return "ok", box["reply"], None
+
+    def prep(self, orient, sep, wall_reclaim, sym_dedup, compute_ub, prep_deadline):
+        """Tiền xử lý toàn diện (validate_input + upper_bound + oversized + MRR/Fraction + ub_est) có hạn cứng."""
+        self._req_id += 1
+        rid = self._req_id
+        st, reply, err = self._call(
+            ("prep", rid, orient, sep, wall_reclaim, sym_dedup, bool(compute_ub)),
+            "prep", rid, prep_deadline, allow_respawn=True,
+        )
+        if st != "ok":
+            return st, 0, False, None, None, err
+        _op, _rid, ub_val, oversized, prepped, ub_est, perr = reply
+        if time.monotonic() > prep_deadline:
+            return "timeout", 0, False, None, None, "prep_overtime"
+        if perr is not None:
+            return "error", 0, False, None, None, perr
+        return "ok", int(ub_val), bool(oversized), prepped, ub_est, None
+
+    def check(self, placed, anchor_origin, val_deadline, expected_n, allow_respawn=True, ckpt_path=None):
+        self._req_id += 1
+        rid = self._req_id
+        min_floor = 0 if ckpt_path is not None else int(self._ckpt_n)
+        st, reply, err = self._call(
+            ("check", rid, placed, anchor_origin, int(expected_n), min_floor, ckpt_path),
+            "check", rid, val_deadline, allow_respawn=allow_respawn,
+        )
+        if st == "timeout":
+            return "timeout", False, 0, None, None, f"val_{err}"
+        if st != "ok":
+            return "error", False, 0, None, None, f"val_{err}"
+        _op, _rid, valid, n_strict, out, verified_json, ckpt_written_n, cerr = reply
+        if ckpt_path is None and ckpt_written_n and ckpt_written_n > self._ckpt_n:
+            self._ckpt_n = int(ckpt_written_n)
+        if time.monotonic() > val_deadline:
+            return "timeout", bool(valid), int(n_strict), None, verified_json, "val_overtime"
+        if cerr is not None:
+            return "val_err", False, 0, None, None, cerr
+        return "ok", bool(valid), int(n_strict), out, verified_json, None
+
+    def close(self, join_deadline=None, force_kill=False):
+        self._ready = False
+        for c in (self._req_w, self._res_r):
+            if c is not None:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+        self._req_w = None
+        self._res_r = None
+        pr = self._proc
+        self._proc = None
+        if pr is None:
+            return
+        try:
+            if force_kill and pr.is_alive():
+                pr.kill()
+            elif pr.is_alive():
+                rem = max(0.0, join_deadline - time.monotonic()) if join_deadline is not None else 0.15
+                if rem > 0.02:
+                    pr.join(min(0.1, rem))
+                if pr.is_alive():
+                    pr.kill()
+            rem2 = max(0.0, join_deadline - time.monotonic()) if join_deadline is not None else 0.1
+            pr.join(min(0.1, rem2))
+        except Exception:
+            pass
+
+
+def _attempt_seed(base_seed, attempt_id, n_val, orient):
+    """Hạt giống 32-bit chống đụng độ cho mỗi lượt thử của ladder (SHA-256 trên tuple đầy đủ)."""
+    h = hashlib.sha256(f"{int(base_seed)}|{int(attempt_id)}|{int(n_val)}|{orient}".encode("utf-8")).digest()
+    return int.from_bytes(h[:4], "big")
+
+
+def _update_wmin(wmin, n, w_val, t_rel, wmin_raw=None):
+    """Chỉ cập nhật wmin[n] theo min đơn điệu thực tế dùng float64 nguyên bản (không so sánh trên số đã làm tròn)."""
+    if not math.isfinite(w_val):
+        return
+    if wmin_raw is not None:
+        prev_raw = wmin_raw.get(n)
+        if prev_raw is None or w_val < prev_raw:
+            wmin_raw[n] = w_val
+            wmin[n] = (round(w_val, 2), round(t_rel, 2))
+        return
+    prev = wmin.get(n)
+    if prev is None or w_val < prev[0]:
+        wmin[n] = (round(w_val, 2), round(t_rel, 2))
+
+
+def _try_n(ctx, inp, spec, n, step_deadline, t0, workers, sep, seed, orient, opts, trace, wmin,
+           attempts=None, hard_join_deadline=None, wmin_raw=None, strict_deadline=False, val_client=None,
+           ckpt_path=None, verified_json_box=None):
+    """Chạy 1 tiến trình con sparrow cho đúng số bộ n tới step_deadline (đồng hồ monotonic).
+    Kiểm định strict chạy qua `_BoundedValidator` cô lập có thể kill cứng đúng `val_cutoff`, bảo đảm
+    KHÔNG bao giờ xuyên hạn cứng hay ăn vào ngân sách `reserve`.
+    Trả (status, out_or_None, w_ok_or_None, err_msg_or_None);
+    status ∈ {ACCEPTED, COMPLETED_MISS, DEADLINE, NATIVE_ERROR, SYSTEM_ERROR, IPC_ERROR, INVALID, SKIPPED}."""
+    now = time.monotonic()
+    opts_eff = dict(opts or {})
+    finish_pad = float(opts_eff.get("finish_pad", 0.0))
+    if step_deadline - now - finish_pad < 1.0:
+        # M4: điền đầy đủ `decision_wall_s=0.0` và `teardown_s=0.0` cho nhánh skip sớm do hết ngân sách sau finish_pad
+        att = dict(
+            n=n, status=STATUS_SKIPPED, spawn_requested=round(now - t0, 3), configured_secs=0,
+            rem_before_pad=round(step_deadline - now, 3), rem_before_pad_raw=float(step_deadline - now),
+            decision_wall_s=0.0, teardown_s=0.0,
+            kill_reason="insufficient_budget",
+        )
+        if attempts is not None:
+            attempts.append(att)
+        return STATUS_SKIPPED, None, None, None
+
+    wall_reclaim = bool(opts_eff.get("wall_reclaim", True))
+    t_try_start = time.monotonic()
+    # Không tự tính `_prep_pieces` đồng bộ không giới hạn trên cha: nếu chưa có `_prepped` và không có `val_client`,
+    # tiến trình con `_child` sẽ tự tính trong vùng thời gian bị giám sát bởi `step_deadline`.
+    att = {
+        "n": n,
+        "orient": orient,
+        "spawn_requested": round(t_try_start - t0, 3),
+        "child_entered": None,
+        "instance_ready": None,
+        "solve_entry_intent_t": None,
+        "solve_entered": None,
+        "native_entry_intent_confirmed": False,
+        "native_activity_confirmed": False,
+        "native_solve_entered_confirmed": False,
+        "first_expl_feas": None,
+        "first_cmpr_feas": None,
+        "solve_returned": None,
+        "native_solve_s": None,
+        "native_exposure_s": None,
+        "native_exposure_to_feas_s": None,
+        "time_to_last_feas_s": None,
+        "native_exposure_child_s": None,
+        "post_solve_emit_s": None,
+        "emit_prep_s": None,
+        "ipc_transfer_s": None,
+        "feas_observed_t": None,
+        "feas_emitted_t": None,
+        "last_feas_emitted_t": None,
+        "last_feas_received_raw": None,
+        "decision_wall_s": None,
+        "teardown_s": None,
+        "native_completed": False,
+        "native_solve_ok": False,
+        "saw_final_event": False,
+        "returned_sol_emitted": False,
+        "treatment_phase_started": False,
+        "rem_at_child_enter": None,
+        "saw_unevaluated_feas": False,
+        "had_validator_error": False,
+        "parent_terminated": False,
+        "spontaneous_exit": False,
+        "pipe_drained": False,
+        "drain_truncated": False,
+        "pipe_clean_eof": False,
+        "pipe_saw_ipc_err": False,
+        "pipe_teardown_truncation": False,
+        "val_timeout_unknown": False,
+        "final_received": None,
+        "child_reaped": None,
+        "configured_secs": 0,
+        "expl_secs": None,
+        "cmpr_secs": None,
+        "val_total_s": 0.0,
+        "min_real_w": None,
+        "min_real_w_raw": None,
+        "min_real_w_all_raw": None,
+        "native_min_w_raw": None,
+        "n_w_suppressed": 0,
+        "n_feas_events": 0,
+        "n_invalid_rejected": 0,
+        "n_validator_errors": 0,
+        "late_valid": False,
+        "exit_code": None,
+        "kill_reason": None,
+        "status": STATUS_DEADLINE,
+    }
+
+    # H3: cấp phát toàn bộ tài nguyên phía cha (local_q, biến trạng thái, hàm đóng, Pipe, Process) TRƯỚC khi khởi chạy
+    # tiến trình con, để ngay khi `_start_proc_bounded` thành công thì đi thẳng vào `try ... finally` dọn sạch — không bao giờ mồ côi con!
+    local_q = queue.Queue()
+    reader_th = None
+    reader_started = False
+    status, best_out, best_w, err_msg = STATUS_DEADLINE, None, None, None
+    saw_invalid = False
+    saw_val_error = False
+    saw_unevaluated_feas = False
+    saw_final_feas = False
+    t_first_prekill_ipc_main = None
+    t_first_timeout_lock_main = None
+    local_val = None
+    # Ràng buộc cứng validation bởi chính `step_deadline` của bước hiện tại (không cho phép probe/jump 10s
+    # tràn sang ngân sách toàn cục) đồng thời vẫn nằm dưới `hard_join_deadline - 0.05`.
+    val_cutoff = step_deadline if strict_deadline else (min(step_deadline, hard_join_deadline - 0.05) if hard_join_deadline is not None else step_deadline)
+    w_cutoff = step_deadline if strict_deadline else (min(step_deadline, hard_join_deadline) if hard_join_deadline is not None else step_deadline)
+    end_cutoff = step_deadline if strict_deadline else (min(step_deadline, hard_join_deadline) if hard_join_deadline is not None else step_deadline)
+
+    parent_conn = child_conn = None
+    try:
+        parent_conn, child_conn = ctx.Pipe(duplex=False)
+        pr = ctx.Process(
+            target=_child,
+            args=(inp, n, step_deadline, t0, workers, sep, seed, child_conn, orient, opts_eff),
+            daemon=True,
+        )
+    except Exception as e:
+        for c in (parent_conn, child_conn):
+            if c is not None:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+        att["status"] = STATUS_IPC_ERROR
+        att["kill_reason"] = f"pipe_create:{type(e).__name__}"
+        att["decision_wall_s"] = round(max(0.0, time.monotonic() - t_try_start), 3)
+        att["teardown_s"] = 0.0
+        if attempts is not None:
+            attempts.append(att)
+        return STATUS_IPC_ERROR, None, None, f"{type(e).__name__}: {e}"
+
+    def _reader():
+        try:
+            while True:
+                msg = parent_conn.recv()
+                t_recv = time.monotonic()
+                local_q.put(("msg", msg, t_recv))
+                if isinstance(msg, tuple) and msg and msg[0] in ("end", "err", "skipped"):
+                    local_q.put(("clean_end", None, t_recv))
+                    break
+        except EOFError as e:
+            local_q.put(("eof", f"{type(e).__name__}: {e}", time.monotonic()))
+        except (OSError, ValueError) as e:
+            local_q.put(("ipc_err", f"{type(e).__name__}: {e}", time.monotonic()))
+        except BaseException as e:
+            local_q.put(("ipc_err", f"{type(e).__name__}: {e}", time.monotonic()))
+
+    def _merge_meta(md):
+        nonlocal saw_final_feas
+        if not isinstance(md, dict):
+            return
+        if md.get("solve_entry_intent_t") is not None:
+            if att["solve_entry_intent_t"] is None:
+                att["solve_entry_intent_t"] = md["solve_entry_intent_t"]
+            att["native_entry_intent_confirmed"] = True
+        if md.get("native_solve_entered") is not None:
+            # M4: không ghi đè mốc `solve_entered` pha 1 khi chế độ warm-start 2 pha cập nhật siêu dữ liệu pha 2
+            if att["solve_entered"] is None:
+                att["solve_entered"] = md["native_solve_entered"]
+            att["native_solve_entered_confirmed"] = True
+            att["native_entry_intent_confirmed"] = True
+        if md.get("phase2_started"):
+            # M2: pha 2 đã bắt đầu -> không giữ `native_solve_s` / `solve_returned` chỉ riêng pha 1 nếu pha 2 bị kill tại hạn
+            att["solve_returned"] = None
+            att["native_solve_s"] = None
+            att["native_solve_ok"] = False
+        for k in ("child_entered", "instance_ready", "solve_entered", "rem_before_pad", "rem_before_pad_raw",
+                  "rem_at_child_enter", "rem_at_child_enter_raw",
+                  "first_expl_feas", "first_cmpr_feas", "configured_secs", "expl_secs", "cmpr_secs"):
+            if md.get(k) is not None and att.get(k) in (None, 0):
+                att[k] = md[k]
+        if md.get("treatment_phase_started"):
+            att["treatment_phase_started"] = True
+        if md.get("returned_sol_emitted"):
+            att["returned_sol_emitted"] = True
+        # Cho phép pha 2 cập nhật tổng `solve_returned` / `native_solve_s` / `native_solve_ok` mới nhất (M2/M3)
+        for k in ("solve_returned", "native_solve_s", "native_solve_ok"):
+            if md.get(k) is not None:
+                att[k] = md[k]
+        if md.get("n_feas") is not None:
+            att["n_feas_events"] = max(att["n_feas_events"], int(md["n_feas"]))
+        if md.get("n_w_suppressed") is not None:
+            att["n_w_suppressed"] = max(att["n_w_suppressed"], int(md["n_w_suppressed"]))
+        if md.get("native_min_w") is not None:
+            nmw = float(md["native_min_w"])
+            if math.isfinite(nmw) and (att["native_min_w_raw"] is None or nmw < att["native_min_w_raw"]):
+                att["native_min_w_raw"] = nmw
+        if md.get("is_final"):
+            saw_final_feas = True
+
+    def _record_w(w_val, t_recv):
+        if not math.isfinite(w_val):
+            return
+        if att["min_real_w_all_raw"] is None or w_val < att["min_real_w_all_raw"]:
+            att["min_real_w_all_raw"] = w_val
+        # M1: đóng băng `min_real_w` tại thời điểm quyết định chấp nhận (`STATUS_ACCEPTED`), không để lượt xả
+        # teardown cập nhật thêm độ rộng cải tiến phát sinh sau khi đã chấp nhận.
+        if status != STATUS_ACCEPTED and t_recv <= w_cutoff:
+            _update_wmin(wmin, n, w_val, t_recv - t0, wmin_raw=wmin_raw)
+            if att["min_real_w_raw"] is None or w_val < att["min_real_w_raw"]:
+                att["min_real_w_raw"] = w_val
+                att["min_real_w"] = round(w_val, 2)
+
+    start_dl = min(step_deadline, hard_join_deadline) if hard_join_deadline is not None else step_deadline
+    try:
+        started_ok, start_err = _start_proc_bounded(pr, start_dl)
+        if not started_ok:
+            try:
+                parent_conn.close()
+            except Exception:
+                pass
+            # Quá hạn khởi động tiến trình là lỗi hạ tầng (STATUS_IPC_ERROR), KHÔNG đánh đồng với DEADLINE tìm kiếm (H1)
+            att["status"] = STATUS_IPC_ERROR
+            att["kill_reason"] = f"spawn_{start_err}"
+            att["decision_wall_s"] = round(max(0.0, time.monotonic() - t_try_start), 3)
+            att["teardown_s"] = 0.0
+            if attempts is not None:
+                attempts.append(att)
+            return STATUS_IPC_ERROR, None, None, start_err
+    finally:
+        # Đóng ngay bản sao phía cha của đầu ghi để cha thấy EOF ngay nếu con chết
+        try:
+            child_conn.close()
+        except Exception:
+            pass
+
+    try:
+        try:
+            reader_th = threading.Thread(target=_reader, daemon=True)
+            reader_th.start()
+            reader_started = True
+        except Exception as e:
+            status = STATUS_IPC_ERROR
+            err_msg = f"reader_start:{type(e).__name__}: {e}"
+            att["kill_reason"] = f"reader_start:{type(e).__name__}"
+            return status, best_out, best_w, err_msg
+
+        while time.monotonic() < step_deadline:
+            rem_wait = step_deadline - time.monotonic()
+            if rem_wait <= 0.0:
+                break
+            try:
+                ev_kind, payload, t_recv = local_q.get(timeout=min(0.25, rem_wait))
             except queue.Empty:
-                if not pr.is_alive():
+                if not pr.is_alive() and not reader_th.is_alive():
+                    status = STATUS_IPC_ERROR
+                    att["kill_reason"] = "child_exited_silently"
                     break
                 continue
+
+            if ev_kind == "clean_end":
+                continue
+            if ev_kind in ("eof", "ipc_err"):
+                if ev_kind == "ipc_err":
+                    att["pipe_saw_ipc_err"] = True
+                    if t_first_prekill_ipc_main is None or t_recv < t_first_prekill_ipc_main:
+                        t_first_prekill_ipc_main = t_recv
+                if status == STATUS_DEADLINE:
+                    status = STATUS_IPC_ERROR
+                    err_msg = str(payload)
+                    att["kill_reason"] = "pipe_eof" if ev_kind == "eof" else "pipe_ipc_err"
+                break
+
+            if not (isinstance(payload, tuple) and len(payload) >= 4):
+                continue
+            kind = payload[0]
+            t_rel = t_recv - t0
+
+            if kind == "meta":
+                _merge_meta(payload[3])
+                continue
+            if kind == "skipped":
+                _merge_meta(payload[3])
+                # M2: áp dụng đồng nhất biên `t_recv <= end_cutoff` giữa vòng nhận chính và 2 vòng xả sau hạn
+                if t_recv <= end_cutoff:
+                    status = STATUS_SKIPPED
+                    att["kill_reason"] = "child_skipped"
+                else:
+                    att["kill_reason"] = "deadline_late_skipped"
+                break
             if kind == "prog":
-                wmin[n] = (round(w_or_msg, 1), round(time.time() - t0, 1))
+                _merge_meta(payload[3])
+                _record_w(float(payload[2]), t_recv)
                 continue
             if kind == "err":
-                err_msg = str(w_or_msg)
-                trace.append((n, round(time.time() - t0, 1), None, f"err:{err_msg[:80]}"))
-                status = "err"
+                err_status = payload[2] if len(payload) >= 5 else STATUS_SYSTEM_ERROR
+                err_msg_d = str(payload[3] if len(payload) >= 5 else payload[2])
+                if len(payload) >= 5:
+                    _merge_meta(payload[4])
+                if t_recv <= end_cutoff:
+                    err_msg = err_msg_d
+                    trace.append((n, round(t_rel, 1), None, f"err:{err_msg[:80]}"))
+                    norm_err = err_status if err_status in (STATUS_NATIVE_ERROR, STATUS_SYSTEM_ERROR, STATUS_IPC_ERROR) else STATUS_SYSTEM_ERROR
+                    # H3: lỗi validator chưa được giải quyết ưu tiên cao hơn lỗi góc có thể hồi phục (`STATUS_NATIVE_ERROR`)
+                    status = STATUS_VAL_ERROR if (saw_val_error and norm_err == STATUS_NATIVE_ERROR) else norm_err
+                    att["kill_reason"] = "child_error"
+                else:
+                    att["post_timeout_err"] = err_msg_d
+                    att["kill_reason"] = "deadline_late_err"
                 break
             if kind == "feas":
-                out = build_output(inp, placed, anchor_origin=wall_reclaim)
-                rep = validator.check(inp, out, spec)
-                trace.append((n, round(time.time() - t0, 1), round(w_or_msg, 1), rep["n_strict"]))
-                if rep["n_strict"] == n:
-                    status, best_out, best_w = "ok", out, w_or_msg
+                # Kiểm tra từng ứng viên theo đúng thứ tự FIFO qua tiến trình `_BoundedValidator` có hạn cứng val_cutoff.
+                w_val = float(payload[2])
+                placed = payload[3]
+                feas_md = payload[4] if len(payload) >= 5 and isinstance(payload[4], dict) else {}
+                if feas_md:
+                    _merge_meta(feas_md)
+                _record_w(w_val, t_recv)
+                # M3/M4: tách riêng mốc ứng viên gần nhất (`last_feas_*`) khỏi mốc ứng viên ĐƯỢC CHẤP NHẬN
+                # (`feas_received_raw`/`feas_emitted_t`, chỉ đóng băng cho `STATUS_ACCEPTED` hoặc `late_valid`).
+                att["last_feas_received_raw"] = t_rel
+                if feas_md.get("feas_emitted_t") is not None:
+                    att["last_feas_emitted_t"] = feas_md.get("feas_emitted_t")
+                now_guard = time.monotonic()
+                if now_guard >= step_deadline or now_guard >= val_cutoff:
+                    saw_unevaluated_feas = True
+                    # M1: ghi nhận mốc timeout thực tế (`now_guard`), không lùi về mốc nhận ứng viên `t_recv`
+                    if t_first_timeout_lock_main is None or now_guard < t_first_timeout_lock_main:
+                        t_first_timeout_lock_main = now_guard
+                    att["kill_reason"] = "deadline_val_guard"
                     break
-            else:
-                trace.append((n, round(time.time() - t0, 1), round(w_or_msg, 1), "end"))
+                vc = val_client
+                if vc is None:
+                    if local_val is None:
+                        local_val = _BoundedValidator(ctx, inp)
+                    vc = local_val
+                t_val_start = time.monotonic()
+                v_st, v_valid, v_n, v_out, v_json, v_err = vc.check(
+                    placed, wall_reclaim, val_cutoff, expected_n=n,
+                    allow_respawn=(val_client is None or not strict_deadline), ckpt_path=ckpt_path,
+                )
+                t_after_val = time.monotonic()
+                att["val_total_s"] = round(att["val_total_s"] + (t_after_val - t_val_start), 4)
+                t_val_done = t_after_val - t0
+                if v_st == "timeout":
+                    saw_unevaluated_feas = True
+                    # M1: ghi nhận mốc timeout thực tế (`t_after_val`), không lùi về `t_recv` để không che lỗi IPC xảy ra trước lúc hết giờ
+                    if t_first_timeout_lock_main is None or t_after_val < t_first_timeout_lock_main:
+                        t_first_timeout_lock_main = t_after_val
+                    if v_valid and v_n == n:
+                        att["late_valid"] = True
+                        att["feas_received_raw"] = t_rel
+                        att["feas_observed_t"] = feas_md.get("feas_observed_t")
+                        att["feas_emitted_t"] = feas_md.get("feas_emitted_t")
+                        att["val_s"] = round(t_after_val - t_val_start, 4)
+                        att["final_received"] = round(t_val_done, 3)
+                        att["final_received_raw"] = t_val_done
+                        att["kill_reason"] = "val_overtime"
+                        if verified_json_box is not None and v_json is not None and n > int(verified_json_box.get("n", 0)):
+                            verified_json_box["n"] = n
+                            verified_json_box["json"] = v_json
+                    else:
+                        att["val_timeout_unknown"] = True
+                        att["kill_reason"] = str(v_err or "val_hard_timeout")
+                    break
+                if v_st == "error":
+                    # H3: sập tiến trình kiểm định SAU khi nhận ứng viên là lỗi kiểm định phụ thuộc ứng viên
+                    # (`STATUS_VAL_ERROR`), không phân loại thành lỗi hạ tầng độc lập (`STATUS_IPC_ERROR`) để
+                    # tránh ưu ái/retry riêng cho nhánh sinh hình học bệnh lý.
+                    saw_val_error = True
+                    status = STATUS_VAL_ERROR
+                    err_msg = str(v_err)
+                    att["had_validator_error"] = True
+                    att["n_validator_errors"] += 1
+                    att["kill_reason"] = "val_worker_error"
+                    break
+                if v_st == "val_err":
+                    saw_val_error = True
+                    att["had_validator_error"] = True
+                    att["n_validator_errors"] += 1
+                    trace.append((n, round(t_val_done, 1), round(w_val, 1), f"val_err:{str(v_err)[:40]}"))
+                    continue
+                trace.append((n, round(t_val_done, 1), round(w_val, 1), v_n))
+                # M1: kiểm tra `t_after_val <= val_cutoff` đồng nhất với validator trước khi gán `STATUS_ACCEPTED`
+                # để loại bỏ cửa sổ trễ lập lịch giữa validator và tiến trình cha ở cả production lẫn replay.
+                if t_after_val > val_cutoff:
+                    if v_valid and v_n == n:
+                        saw_unevaluated_feas = True
+                        if t_first_timeout_lock_main is None or t_after_val < t_first_timeout_lock_main:
+                            t_first_timeout_lock_main = t_after_val
+                        att["late_valid"] = True
+                        att["feas_received_raw"] = t_rel
+                        att["feas_observed_t"] = feas_md.get("feas_observed_t")
+                        att["feas_emitted_t"] = feas_md.get("feas_emitted_t")
+                        att["val_s"] = round(t_after_val - t_val_start, 4)
+                        att["final_received"] = round(t_val_done, 3)
+                        att["final_received_raw"] = t_val_done
+                        att["kill_reason"] = "val_overtime"
+                        if verified_json_box is not None and v_json is not None and n > int(verified_json_box.get("n", 0)):
+                            verified_json_box["n"] = n
+                            verified_json_box["json"] = v_json
+                    else:
+                        saw_invalid = True
+                        att["n_invalid_rejected"] += 1
+                        att["kill_reason"] = "deadline"
+                    break
+                if v_valid and v_n == n:
+                    status, best_out, best_w = STATUS_ACCEPTED, v_out, w_val
+                    if verified_json_box is not None and v_json is not None and n >= int(verified_json_box.get("n", 0)):
+                        verified_json_box["n"] = n
+                        verified_json_box["json"] = v_json
+                    att["feas_received_raw"] = t_rel
+                    att["feas_observed_t"] = feas_md.get("feas_observed_t")
+                    att["feas_emitted_t"] = feas_md.get("feas_emitted_t")
+                    att["val_s"] = round(t_after_val - t_val_start, 4)
+                    att["final_received"] = round(t_val_done, 3)
+                    att["final_received_raw"] = t_val_done
+                    att["kill_reason"] = "accepted"
+                    break
+                saw_invalid = True
+                att["n_invalid_rejected"] += 1
+                continue
+            if kind == "end":
+                w_val = float(payload[2])
+                _merge_meta(payload[3])
+                _record_w(w_val, t_recv)
+                if t_recv > end_cutoff:
+                    att["kill_reason"] = "deadline_late_end"
+                    break
+                att["final_received"] = round(t_rel, 3)
+                att["final_received_raw"] = t_rel
+                trace.append((n, round(t_rel, 1), round(w_val, 1), "end"))
+                status = STATUS_VAL_ERROR if saw_val_error else (STATUS_INVALID if saw_invalid else STATUS_COMPLETED_MISS)
+                att["kill_reason"] = "completed"
+                break
+        else:
+            att["kill_reason"] = "deadline"
+
+        # Xả nhanh phi-chặn các bản tin siêu nhẹ đã có sẵn trong local_q; KHÔNG chạy validator sau hạn,
+        # và áp dụng CÙNG quy tắc ưu tiên khóa timeout (`_is_timeout_locked`) ở cả 2 vòng xả để không ghi đè
+        # `val_overtime` / `val_timeout_unknown` / `deadline_val_guard` bằng `err`/`eof`/`ipc_err`/`skipped` (H1).
+        def _is_timeout_locked():
+            return (
+                bool(att["late_valid"])
+                or bool(att["val_timeout_unknown"])
+                or bool(saw_unevaluated_feas)
+                or att.get("kill_reason") in ("val_overtime", "val_timeout", "deadline_val_guard", "deadline_unevaluated_feas")
+            )
+
+        # H2: xả nhanh có hạn cứng tổng thời gian & trần số bản tin (20ms / 256 tin) trước khi kill producer
+        pre_drain_dl = min(
+            time.monotonic() + 0.02,
+            (hard_join_deadline - 0.15) if hard_join_deadline is not None else (time.monotonic() + 0.02),
+        )
+        pre_drained = 0
+        while status == STATUS_DEADLINE and pre_drained < 256 and time.monotonic() < pre_drain_dl:
+            try:
+                ev_kind, payload, t_recv = local_q.get_nowait()
+            except queue.Empty:
+                break
+            pre_drained += 1
+            t_rel = t_recv - t0
+            if ev_kind == "clean_end":
+                continue
+            if ev_kind in ("eof", "ipc_err"):
+                if ev_kind == "ipc_err":
+                    att["pipe_saw_ipc_err"] = True
+                    if t_first_prekill_ipc_main is None or t_recv < t_first_prekill_ipc_main:
+                        t_first_prekill_ipc_main = t_recv
+                if not _is_timeout_locked():
+                    status = STATUS_IPC_ERROR
+                    err_msg = str(payload)
+                    att["kill_reason"] = "pipe_eof" if ev_kind == "eof" else "pipe_ipc_err"
+                break
+            if not (isinstance(payload, tuple) and len(payload) >= 4):
+                continue
+            kind = payload[0]
+            if kind == "meta":
+                _merge_meta(payload[3])
+            elif kind == "prog":
+                _merge_meta(payload[3])
+                _record_w(float(payload[2]), t_recv)
+            elif kind == "feas":
+                if len(payload) >= 5 and isinstance(payload[4], dict):
+                    _merge_meta(payload[4])
+                    if payload[4].get("feas_emitted_t") is not None:
+                        att["last_feas_emitted_t"] = payload[4].get("feas_emitted_t")
+                att["last_feas_received_raw"] = t_rel
+                _record_w(float(payload[2]), t_recv)
+                # M1/M2: đồng bộ điều kiện `t_recv <= step_deadline` giữa cả 2 vòng xả; mốc khóa timeout là `step_deadline`
+                if t_recv <= step_deadline:
+                    saw_unevaluated_feas = True
+                    if t_first_timeout_lock_main is None or step_deadline < t_first_timeout_lock_main:
+                        t_first_timeout_lock_main = step_deadline
+            elif kind == "end":
+                w_val = float(payload[2])
+                _merge_meta(payload[3])
+                _record_w(w_val, t_recv)
+                trace.append((n, round(t_rel, 1), round(w_val, 1), "end"))
+                if not att["late_valid"]:
+                    att["final_received"] = round(t_rel, 3)
+                    att["final_received_raw"] = t_rel
+                if att["late_valid"]:
+                    status = STATUS_DEADLINE
+                    att["kill_reason"] = "val_overtime"
+                elif saw_unevaluated_feas:
+                    status = STATUS_DEADLINE
+                    if att["kill_reason"] == "deadline":
+                        att["kill_reason"] = "deadline_unevaluated_feas"
+                elif _is_timeout_locked():
+                    status = STATUS_DEADLINE
+                elif t_recv > end_cutoff:
+                    status = STATUS_DEADLINE
+                    att["kill_reason"] = "deadline_late_end"
+                else:
+                    status = STATUS_VAL_ERROR if saw_val_error else (STATUS_INVALID if saw_invalid else STATUS_COMPLETED_MISS)
+                    att["kill_reason"] = "completed"
+                break
+            elif kind == "err":
+                err_status = payload[2] if len(payload) >= 5 else STATUS_SYSTEM_ERROR
+                err_msg_d = str(payload[3] if len(payload) >= 5 else payload[2])
+                if len(payload) >= 5:
+                    _merge_meta(payload[4])
+                if (not _is_timeout_locked()) and t_recv <= end_cutoff:
+                    err_msg = err_msg_d
+                    trace.append((n, round(t_rel, 1), None, f"err:{err_msg[:80]}"))
+                    norm_err = err_status if err_status in (STATUS_NATIVE_ERROR, STATUS_SYSTEM_ERROR, STATUS_IPC_ERROR) else STATUS_SYSTEM_ERROR
+                    status = STATUS_VAL_ERROR if (saw_val_error and norm_err == STATUS_NATIVE_ERROR) else norm_err
+                    att["kill_reason"] = "child_error"
+                else:
+                    att["post_timeout_err"] = err_msg_d
+                break
+            elif kind == "skipped":
+                _merge_meta(payload[3])
+                if (not _is_timeout_locked()) and t_recv <= end_cutoff:
+                    status = STATUS_SKIPPED
+                    att["kill_reason"] = "child_skipped"
                 break
     finally:
-        if pr.is_alive():
-            pr.kill()
-        pr.join(2)
+        decision_end = time.monotonic()
+        att["decision_wall_s"] = round(max(0.0, decision_end - t_try_start), 3)
+        # Chỉ đánh dấu tự phát khi con tự đóng EOF / thoát im lặng TRƯỚC khi cha ngắt (M1)
+        spontaneous_pipe_break = (
+            status == STATUS_IPC_ERROR
+            and att.get("kill_reason") in ("pipe_eof", "child_exited_silently")
+        )
+        # Nếu con vừa tự đóng pipe (`pipe_eof`), chờ tối đa 0,1s để kernel hoàn tất cập nhật exitcode
+        # TRƯỚC khi gọi `pr.kill()` (tránh race Windows đóng handle pipe trước khi kernel chốt mã thoát 139).
+        if spontaneous_pipe_break and pr.exitcode is None:
+            j_eof = min(0.1, max(0.0, hard_join_deadline - time.monotonic())) if hard_join_deadline is not None else 0.1
+            if j_eof > 0.0:
+                try:
+                    pr.join(j_eof)
+                except Exception:
+                    pass
+        pre_kill_exit = pr.exitcode
+        parent_killed = False
+        if pre_kill_exit is None and pr.is_alive():
+            if att["kill_reason"] is None:
+                att["kill_reason"] = "deadline"
+            try:
+                pr.kill()
+                parent_killed = True
+            except OSError:
+                pass
+        att["parent_terminated"] = parent_killed
+        if hard_join_deadline is not None:
+            join_lim = min(0.5, max(0.0, hard_join_deadline - time.monotonic()))
+        else:
+            join_lim = 0.5
+        try:
+            pr.join(join_lim)
+        except Exception:
+            pass
+        att["exit_code"] = pr.exitcode
+        if pr.exitcode is not None:
+            att["child_reaped"] = round(time.monotonic() - t0, 3)
+        # Nếu con đã tự thoát với mã khác 0 TRƯỚC khi cha gọi kill() ở trạng thái DEADLINE/IPC_ERROR -> đánh dấu CHILD_CRASH,
+        # NHƯNG luôn tôn trọng khóa ưu tiên timeout (`val_overtime` / `val_timeout_unknown` / `deadline_val_guard`, M1).
+        timeout_locked_pre = (
+            bool(att["late_valid"])
+            or bool(att["val_timeout_unknown"])
+            or bool(saw_unevaluated_feas)
+            or att.get("kill_reason") in ("val_overtime", "val_timeout", "deadline_val_guard", "deadline_unevaluated_feas")
+        )
+        spontaneous_pre_kill_crash = (
+            not parent_killed
+            and pre_kill_exit not in (None, 0)
+            and status in (STATUS_DEADLINE, STATUS_IPC_ERROR)
+        )
+        # M3: chỉ nâng cấp thành `CHILD_CRASH` khi con THỰC SỰ tự thoát với mã khác 0 (`not parent_killed` và `exitcode not in (None, 0)`),
+        # không bao giờ gán nhầm `CHILD_CRASH` khi con thoát mã 0 bình thường hoặc bị cha kill!
+        if timeout_locked_pre and spontaneous_pre_kill_crash:
+            att["post_timeout_exit_code"] = pre_kill_exit
+        elif spontaneous_pre_kill_crash or (
+            status == STATUS_IPC_ERROR and (not parent_killed) and pr.exitcode not in (None, 0)
+        ):
+            status = STATUS_CHILD_CRASH
+            att["spontaneous_exit"] = True
+            att["kill_reason"] = f"child_crash_rc_{pr.exitcode}"
+        # Đồng bộ hóa luồng đọc TRƯỚC khi đóng parent_conn: sau khi tiến trình con đã thoát, OS tự đóng đầu ghi pipe
+        # nên `_reader()` xả nốt mọi thông điệp đã đệm trong kernel rồi thoát EOF trong vài ms.
+        pipe_saw_terminal_msg = False
+        pipe_saw_eof = False
+        pipe_saw_prekill_ipc_err = bool(att.get("pipe_saw_ipc_err", False))
+        pipe_saw_postkill_ipc_err = False
+        # M2: bảo toàn dấu thời gian monotonic thực tế của lỗi IPC và khóa timeout (không dựng giả `decision_end - 1e-6`)
+        t_first_prekill_ipc = t_first_prekill_ipc_main
+        t_first_timeout_lock = t_first_timeout_lock_main
+
+        fin_drain_dl = hard_join_deadline if hard_join_deadline is not None else (decision_end + 0.35)
+
+        def _drain_final_queue():
+            nonlocal status, err_msg, saw_unevaluated_feas
+            nonlocal pipe_saw_terminal_msg, pipe_saw_eof, pipe_saw_prekill_ipc_err, pipe_saw_postkill_ipc_err
+            nonlocal t_first_prekill_ipc, t_first_timeout_lock
+            timeout_locked = (t_first_timeout_lock is not None)
+            n_fin_drained = 0
+            hit_empty = False
+            # H2: áp dụng hạn cứng teardown dùng chung & trần 512 bản tin để chặn tuyệt đối backlog vô hạn
+            while n_fin_drained < 512 and time.monotonic() < fin_drain_dl:
+                try:
+                    ev_kind, payload, t_recv = local_q.get_nowait()
+                except queue.Empty:
+                    hit_empty = True
+                    break
+                n_fin_drained += 1
+                if ev_kind == "clean_end":
+                    pipe_saw_terminal_msg = True
+                    continue
+                if ev_kind == "eof":
+                    pipe_saw_eof = True
+                    continue
+                if ev_kind == "ipc_err":
+                    if parent_killed and t_recv >= decision_end:
+                        pipe_saw_postkill_ipc_err = True
+                    else:
+                        pipe_saw_prekill_ipc_err = True
+                        if t_first_prekill_ipc is None or t_recv < t_first_prekill_ipc:
+                            t_first_prekill_ipc = t_recv
+                    continue
+                if ev_kind != "msg" or not (isinstance(payload, tuple) and len(payload) >= 4):
+                    continue
+                dkind = payload[0]
+                t_rel_d = t_recv - t0
+                if dkind == "meta":
+                    _merge_meta(payload[3])
+                elif dkind == "prog":
+                    _merge_meta(payload[3])
+                    _record_w(float(payload[2]), t_recv)
+                elif dkind == "feas":
+                    if len(payload) >= 5 and isinstance(payload[4], dict):
+                        _merge_meta(payload[4])
+                        if payload[4].get("feas_emitted_t") is not None:
+                            att["last_feas_emitted_t"] = payload[4].get("feas_emitted_t")
+                    att["last_feas_received_raw"] = t_rel_d
+                    _record_w(float(payload[2]), t_recv)
+                    # M1: chỉ khóa ưu tiên timeout cho ứng viên nhận TRƯỚC hạn (`t_recv <= step_deadline`)
+                    # để bản tin trễ sau hạn không che lấp lỗi IPC xảy ra trước hạn theo thứ tự thời gian!
+                    if status != STATUS_ACCEPTED and t_recv <= step_deadline:
+                        saw_unevaluated_feas = True
+                        timeout_locked = True
+                        if t_first_timeout_lock is None or step_deadline < t_first_timeout_lock:
+                            t_first_timeout_lock = step_deadline
+                        if status == STATUS_DEADLINE and att["kill_reason"] == "deadline":
+                            att["kill_reason"] = "deadline_unevaluated_feas"
+                elif dkind == "end":
+                    pipe_saw_terminal_msg = True
+                    w_val_d = float(payload[2])
+                    _merge_meta(payload[3])
+                    _record_w(w_val_d, t_recv)
+                    if status == STATUS_DEADLINE:
+                        if not att["late_valid"]:
+                            att["final_received"] = round(t_rel_d, 3)
+                            att["final_received_raw"] = t_rel_d
+                        if att["late_valid"]:
+                            att["kill_reason"] = "val_overtime"
+                        elif saw_unevaluated_feas:
+                            if att["kill_reason"] == "deadline":
+                                att["kill_reason"] = "deadline_unevaluated_feas"
+                        elif (not timeout_locked) and t_recv <= end_cutoff:
+                            status = STATUS_VAL_ERROR if saw_val_error else (STATUS_INVALID if saw_invalid else STATUS_COMPLETED_MISS)
+                            att["kill_reason"] = "completed"
+                elif dkind == "err":
+                    pipe_saw_terminal_msg = True
+                    err_st_d = payload[2] if len(payload) >= 5 else STATUS_SYSTEM_ERROR
+                    err_msg_d = str(payload[3] if len(payload) >= 5 else payload[2])
+                    if len(payload) >= 5:
+                        _merge_meta(payload[4])
+                    # M2: bản tin `err` báo `STATUS_IPC_ERROR` từ con luôn phải ghi nhận cờ lỗi IPC kể cả sau `ACCEPTED`
+                    if err_st_d == STATUS_IPC_ERROR:
+                        if parent_killed and t_recv >= decision_end:
+                            pipe_saw_postkill_ipc_err = True
+                        else:
+                            pipe_saw_prekill_ipc_err = True
+                            if t_first_prekill_ipc is None or t_recv < t_first_prekill_ipc:
+                                t_first_prekill_ipc = t_recv
+                    if status == STATUS_DEADLINE:
+                        if (not timeout_locked) and t_recv <= end_cutoff:
+                            err_msg = err_msg_d
+                            norm_err = err_st_d if err_st_d in (STATUS_NATIVE_ERROR, STATUS_SYSTEM_ERROR, STATUS_IPC_ERROR) else STATUS_SYSTEM_ERROR
+                            status = STATUS_VAL_ERROR if (saw_val_error and norm_err == STATUS_NATIVE_ERROR) else norm_err
+                            att["kill_reason"] = "child_error"
+                        else:
+                            att["post_timeout_err"] = err_msg_d
+                elif dkind == "skipped":
+                    pipe_saw_terminal_msg = True
+                    _merge_meta(payload[3])
+                    if status == STATUS_DEADLINE and (not timeout_locked) and t_recv <= end_cutoff:
+                        status = STATUS_SKIPPED
+                        att["kill_reason"] = "child_skipped"
+            return (not hit_empty) and (not local_q.empty())
+
+        if reader_started and reader_th is not None:
+            r_lim = min(0.2, max(0.0, hard_join_deadline - time.monotonic())) if hard_join_deadline is not None else 0.2
+            if r_lim > 0.0 and pr.exitcode is not None:
+                try:
+                    reader_th.join(r_lim)
+                except RuntimeError:
+                    pass
+            _drain_final_queue()
+        try:
+            parent_conn.close()
+        except Exception:
+            pass
+        if reader_started and reader_th is not None:
+            if reader_th.is_alive():
+                r_lim2 = min(0.05, max(0.0, hard_join_deadline - time.monotonic())) if hard_join_deadline is not None else 0.05
+                if r_lim2 > 0.0:
+                    try:
+                        reader_th.join(r_lim2)
+                    except RuntimeError:
+                        pass
+            # H2: xả nốt mọi thông điệp cuối có thể vừa vào `local_q` trong lượt join thứ hai và kiểm tra cạn thực sự
+            fin_trunc = _drain_final_queue()
+            reader_done = not reader_th.is_alive()
+            q_empty = local_q.empty()
+            att["drain_truncated"] = bool(fin_trunc or not q_empty)
+            att["pipe_drained"] = bool(reader_done and q_empty and not att["drain_truncated"])
+            att["pipe_saw_ipc_err"] = bool(pipe_saw_prekill_ipc_err)
+            att["pipe_teardown_truncation"] = bool(pipe_saw_postkill_ipc_err and not pipe_saw_prekill_ipc_err)
+            timeout_locked_fin = (t_first_timeout_lock is not None)
+            ipc_precedes_timeout = (
+                pipe_saw_prekill_ipc_err
+                and (not timeout_locked_fin or (t_first_prekill_ipc is not None and t_first_prekill_ipc < t_first_timeout_lock))
+            )
+            if status == STATUS_DEADLINE and ipc_precedes_timeout:
+                # M1: theo đúng thứ tự thời gian — lỗi IPC xảy ra trước mốc khóa timeout vẫn nâng cấp thành IPC_ERROR
+                status = STATUS_IPC_ERROR
+                att["kill_reason"] = "pipe_ipc_err_drain"
+            elif status == STATUS_DEADLINE and pipe_saw_postkill_ipc_err:
+                if att["kill_reason"] == "deadline":
+                    att["kill_reason"] = "deadline_teardown_truncation"
+            elif (
+                status == STATUS_DEADLINE
+                and (not parent_killed)
+                and pipe_saw_eof
+                and (not pipe_saw_terminal_msg)
+                and (not timeout_locked_fin)
+                and pr.exitcode not in (None, 0)
+            ):
+                # M1: chỉ gán CHILD_CRASH khi mã thoát thực sự khác 0 (đồng nhất với quy tắc trước vòng xả)
+                status = STATUS_CHILD_CRASH
+                att["spontaneous_exit"] = True
+                att["kill_reason"] = f"spontaneous_eof_rc_{pr.exitcode}"
+            att["pipe_clean_eof"] = bool(
+                att["pipe_drained"]
+                and not pipe_saw_prekill_ipc_err
+                and not pipe_saw_postkill_ipc_err
+                and (
+                    pipe_saw_terminal_msg
+                    or (parent_killed and pipe_saw_eof)
+                    or status in (STATUS_COMPLETED_MISS, STATUS_INVALID, STATUS_VAL_ERROR, STATUS_SKIPPED, STATUS_NATIVE_ERROR, STATUS_SYSTEM_ERROR)
+                )
+            )
+        if local_val is not None:
+            local_val.close(join_deadline=hard_join_deadline)
+        att["teardown_s"] = round(max(0.0, time.monotonic() - decision_end), 3)
+        # M2: chỉ đánh dấu `native_completed=True` khi `inst.solve()` trả về bình thường (không ném ngoại lệ)
+        att["native_completed"] = bool(att["solve_returned"] is not None and att.get("native_solve_ok", False))
+        att["saw_final_event"] = bool(saw_final_feas)
+        att["saw_unevaluated_feas"] = bool(saw_unevaluated_feas)
+        att["had_validator_error"] = bool(saw_val_error)
+        # H3: tách rõ ý định vào native (đồng bộ trước inst.solve) với hoạt động native ĐÃ QUAN SÁT THỰC TẾ
+        att["native_activity_confirmed"] = bool(
+            att["solve_returned"] is not None
+            or att["n_feas_events"] > 0
+            or att["min_real_w_all_raw"] is not None
+            or att["native_solve_entered_confirmed"]
+        )
+        att["unconfirmed_intent_elapsed_s"] = None
+        t_enter_base = att["solve_entered"] if att["solve_entered"] is not None else att["solve_entry_intent_t"]
+        if t_enter_base is not None:
+            if att.get("last_feas_received_raw") is not None:
+                att["time_to_last_feas_s"] = round(max(0.0, att["last_feas_received_raw"] - t_enter_base), 3)
+            # M3: chỉ ghi `native_exposure_s` khi đã xác nhận hoạt động native thực tế (`native_activity_confirmed`);
+            # các lượt chỉ mới ghi nhận ý định vào native (`intent_only`) lưu riêng ở `unconfirmed_intent_elapsed_s`.
+            if not att["native_activity_confirmed"]:
+                att["unconfirmed_intent_elapsed_s"] = round(max(0.0, min(decision_end, step_deadline) - t0 - t_enter_base), 3)
+            elif (status == STATUS_ACCEPTED or att["late_valid"]) and att.get("feas_received_raw") is not None:
+                att["native_exposure_to_feas_s"] = round(max(0.0, att["feas_received_raw"] - t_enter_base), 3)
+                # M4: dùng `feas_observed_t` (lúc `pq.drain()` thấy nghiệm) để tách chi phí dựng/gửi batch (`emit_prep_s`)
+                child_t = att.get("feas_observed_t") if att.get("feas_observed_t") is not None else att.get("feas_emitted_t")
+                if child_t is not None and att["native_solve_entered_confirmed"]:
+                    if att.get("solve_returned") is not None and child_t > att["solve_returned"]:
+                        att["native_exposure_child_s"] = att["native_solve_s"] if att["native_solve_s"] is not None else round(max(0.0, att["solve_returned"] - t_enter_base), 3)
+                        att["post_solve_emit_s"] = round(max(0.0, child_t - att["solve_returned"]), 4)
+                    else:
+                        att["native_exposure_child_s"] = round(max(0.0, child_t - t_enter_base), 3)
+                        att["post_solve_emit_s"] = 0.0
+                    if att.get("feas_observed_t") is not None and att.get("feas_emitted_t") is not None:
+                        att["emit_prep_s"] = round(max(0.0, att["feas_emitted_t"] - att["feas_observed_t"]), 4)
+                    if att.get("feas_emitted_t") is not None:
+                        att["ipc_transfer_s"] = round(max(0.0, att["feas_received_raw"] - att["feas_emitted_t"]), 4)
+                    att["native_exposure_s"] = att["native_exposure_child_s"]
+                else:
+                    att["native_exposure_s"] = att["native_exposure_to_feas_s"]
+            else:
+                # M2: chặn trần `native_exposure_s` theo cửa sổ thí nghiệm thực tế `[t_enter_base, step_deadline - t0]`
+                # để siêu dữ liệu đến trễ sau hạn trong teardown không thổi phồng thời lượng phơi nhiễm.
+                max_exp_w = max(0.0, min(decision_end, step_deadline) - t0 - t_enter_base)
+                if att["native_solve_s"] is not None:
+                    att["native_exposure_s"] = round(min(float(att["native_solve_s"]), max_exp_w), 3)
+                elif att.get("final_received_raw") is not None:
+                    att["native_exposure_s"] = round(min(max(0.0, att["final_received_raw"] - t_enter_base), max_exp_w), 3)
+                else:
+                    att["native_exposure_s"] = round(max_exp_w, 3)
+        att["status"] = status
+        if attempts is not None:
+            attempts.append(att)
+
     return status, best_out, best_w, err_msg
 
 
-def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, orient="mrr4", opts=None):
-    import spyrrow  # noqa: F401 — fail sớm trong 1 ms nếu thiếu thư viện để nhường trọn ngân sách cho C1
-    t0 = time.time()
-    deadline = t0 + budget
-    spec = validator.validate_input(inp)
-    ub = validator.upper_bound(spec)
+def _norm_status(st):
+    """Chuẩn hóa trạng thái cho cả _try_n mới (C2.1) và mock unit test cũ ('ok'/'fail'/'err')."""
+    if st in (STATUS_ACCEPTED, "ok"):
+        return STATUS_ACCEPTED
+    if st in (STATUS_NATIVE_ERROR, "err"):
+        return STATUS_NATIVE_ERROR
+    if st in (STATUS_SYSTEM_ERROR, STATUS_CHILD_CRASH, STATUS_IPC_ERROR, STATUS_VAL_ERROR,
+              STATUS_SKIPPED, STATUS_COMPLETED_MISS, STATUS_DEADLINE, STATUS_INVALID):
+        return st
+    return STATUS_DEADLINE
+
+
+def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, orient="mrr4", opts=None,
+           hard_deadline=None, join_deadline=None, ckpt_path=None, ckpt_key=None):
+    t0 = time.monotonic()
+    deadline = hard_deadline if hard_deadline is not None else (t0 + float(budget))
+    import spyrrow  # noqa: F401 — fail sớm trong ~1 ms nếu thiếu thư viện để nhường trọn ngân sách cho C1
+
     L = float(inp["L"])
     per_set = sum(int(p["quantity"]) for p in inp["pieces"])
-    max_n = min(ub, MAX_ITEMS // max(1, per_set))
-    trace, wmin = [], {}
+    trace, wmin, wmin_raw, attempts = [], {}, {}, []
     opts = dict(opts or {})
     wall_reclaim = bool(opts.get("wall_reclaim", True))
+    probe_cap_frac = float(opts.get("probe_cap_frac", 0.15))
+    jump_cap_frac = float(opts.get("jump_cap_frac", 0.25))
+    soft_ceil = bool(opts.get("soft_ceil", True))
 
-    if ub <= 0:
+    # Kiểm trần số đỉnh O(P) TRƯỚC bất kỳ thao tác GEOS/validate_input nào (M1)
+    total_verts = sum(len(p["vertices"]) for p in inp["pieces"] if "vertices" in p)
+    if total_verts > MAX_VERTICES:
         if log is not None:
-            log.update(ub=ub, trace=trace, t=round(time.time() - t0, 1), skipped="ub=0")
+            log.update(total_verts=total_verts, skipped=f"total_verts={total_verts} > {MAX_VERTICES}")
         return None
-    if max(1, int(start_frac * ub)) * per_set > MAX_ITEMS or max_n < 1:
+    if _has_oversized_circle(inp, sep=sep, wall_reclaim=wall_reclaim, orient=orient):
         if log is not None:
-            log.update(ub=ub, skipped=f"{max(1, int(start_frac * ub)) * per_set} mảnh > {MAX_ITEMS}")
+            log.update(skipped="oversized_circle_for_64gon")
         return None
-    if _has_oversized_circle(inp, sep=sep, wall_reclaim=wall_reclaim):
-        if log is not None:
-            log.update(ub=ub, skipped="oversized_circle_for_64gon")
-        return None
+    # Sàng nhanh O(total_verts) trước khi spawn validator cho ca mảnh tí hon (`MAX_ITEMS // per_set << ub`):
+    # dùng công thức shoelace thuần số học (0,05 ms, không gọi GEOS) với biên bảo thủ 0,25*ub_fast.
+    if per_set > 0:
+        a_set_fast = 0.0
+        for p in inp["pieces"]:
+            q_i = int(p["quantity"])
+            if p.get("circle") or "radius" in p:
+                r_i = float(p["radius"])
+                a_set_fast += q_i * math.pi * r_i * r_i
+            else:
+                vs = p["vertices"]
+                m_v = len(vs)
+                if m_v >= 3:
+                    acc = 0.0
+                    for i_v in range(m_v):
+                        x1, y1 = vs[i_v]
+                        x2, y2 = vs[(i_v + 1) % m_v]
+                        acc += x1 * y2 - x2 * y1
+                    a_set_fast += q_i * abs(acc) * 0.5
+        if a_set_fast > 0.0:
+            ub_fast = int(math.floor((L * float(inp["W"])) / a_set_fast))
+            max_n_fast = MAX_ITEMS // per_set
+            if ub_fast > 0 and max_n_fast < max(1, int(0.25 * ub_fast)):
+                if log is not None:
+                    log.update(ub=ub_fast, skipped=f"too_many_items_fast(max_n={max_n_fast} < 0.25*ub={ub_fast})")
+                return None
 
     ctx = mp.get_context("spawn")
+    # Incumbent bất biến do coordinator sở hữu: (n_strict, validated_output, real_w, acceptance_t, attempt_id)
+    incumbent = None
     lo = 0
-    best = None
     last_w = None
     eff_orient = orient
     attempt_id = 0
-
-    # --- Pha A: tìm nghiệm hợp lệ đầu tiên lo >= 1 ---
-    n = max(1, min(max_n, int(start_frac * ub)))
-    probe_ceiling = None
-    probe_wmin = None
-
-    while lo == 0 and time.time() < deadline - 2.0:
-        rem = deadline - time.time()
-        cap = min(rem, max(8.0, 0.15 * rem)) if n > 1 else min(rem, max(12.0, 0.40 * rem))
-        probe_opts = dict(opts, ws_free=False)
-        attempt_id += 1
-        st, out, w_ok, err = _try_n(
-            ctx, inp, spec, n, time.time() + cap, t0, workers, sep, seed + 100 * attempt_id + n,
-            eff_orient, probe_opts, trace, wmin,
-        )
-        if st == "ok":
-            lo, best, last_w = n, out, w_ok
-            break
-        if st == "err":
-            if eff_orient != "free":
-                eff_orient = "free"
-                continue
-            if log is not None:
-                log.update(ub=ub, trace=trace, t=round(time.time() - t0, 1), err=err)
-            return None
-        probe_ceiling = n if probe_ceiling is None else min(probe_ceiling, n)
-        if n in wmin:
-            probe_wmin = wmin[n][0]
-        if n == 1:
-            if log is not None:
-                log.update(ub=ub, trace=trace, t=round(time.time() - t0, 1), wmin_fail=wmin.get(1))
-            return None
-        if n in wmin and wmin[n][0] > L:
-            n_down = max(1, min(n - 1, int(n * L / wmin[n][0] * 0.90)))
-        else:
-            n_down = max(1, n // 2)
-        n = n_down
-
-    if lo == 0:
-        if log is not None:
-            log.update(ub=ub, trace=trace, t=round(time.time() - t0, 1), wmin_fail=wmin.get(n))
-        return None
-
-    # --- Pha B: leo thang có chặn overshoot + tìm kiếm tối đa tại đúng biên lo + 1 ---
-    jump_ceiling = probe_ceiling if (probe_ceiling is not None and probe_ceiling > lo) else None
-    ceil_wmin = probe_wmin if jump_ceiling is not None else None
-    consec_overshoots = 0
     last_failed_n = None
+    hard_join_dl = join_deadline if join_deadline is not None else (deadline + 0.5)
 
-    while lo + 1 <= max_n and time.time() < deadline - 2.0:
-        rem = deadline - time.time()
-        if jump_ceiling is not None and jump_ceiling > lo + 1:
-            if consec_overshoots <= 1 and ceil_wmin is not None and ceil_wmin > L:
-                n_try = int(jump_ceiling * L / ceil_wmin * 0.96)
-                n_try = max(lo + 1, min(jump_ceiling - 1, n_try))
+    prepped_cache = {}
+    prev_incumbent = None
+    verified_json_box = {}
+    ub_infl_est = None
+    spec = None
+    val_client = _BoundedValidator(ctx, inp, ckpt_path=ckpt_path, ckpt_key=ckpt_key) if (_try_n is _TRY_N_ORIG) else None
+
+    try:
+        # Toàn bộ tiền xử lý (validate_input + upper_bound + oversized + MRR/Fraction) chạy trong tiến trình con
+        # có hạn cứng kill được (H3/M1) và fail-closed (nhường C1) nếu quá hạn (M4).
+        prep_dl = min(deadline - 0.5, time.monotonic() + max(2.0, 0.20 * max(0.0, deadline - time.monotonic())))
+        if val_client is not None:
+            init_sym = bool(opts.get("sym_dedup", False))
+            p_st, ub, oversized_poly, prepped0, ub_infl_est, p_err = val_client.prep(
+                eff_orient, sep, wall_reclaim, init_sym, (deadline - time.monotonic() >= 5.0), prep_dl,
+            )
+            if p_st != "ok":
+                if log is not None:
+                    log.update(skipped=f"prep_{p_st}:{p_err}", t=round(time.monotonic() - t0, 2))
+                return None
+            if ub <= 0:
+                if log is not None:
+                    log.update(ub=0, skipped="ub=0")
+                return None
+            if oversized_poly:
+                if log is not None:
+                    log.update(ub=ub, skipped="oversized_polygon_for_strip")
+                return None
+            prepped_cache[(eff_orient, sep, wall_reclaim, init_sym)] = prepped0
+        else:
+            import validator
+            spec = validator.validate_input(inp)
+            ub = validator.upper_bound(spec)
+            if ub <= 0:
+                if log is not None:
+                    log.update(ub=0, skipped="ub=0")
+                return None
+            if _has_oversized_polygon(inp, sep=sep, wall_reclaim=wall_reclaim, deadline=prep_dl):
+                if log is not None:
+                    log.update(ub=ub, skipped="oversized_polygon_for_strip")
+                return None
+            if time.monotonic() >= prep_dl:
+                if log is not None:
+                    log.update(ub=ub, skipped="prep_deadline_exceeded")
+                return None
+
+        max_n = min(ub, MAX_ITEMS // max(1, per_set))
+        if ub <= 0:
+            if log is not None:
+                log.update(ub=ub, trace=trace, attempts=attempts, t=round(time.monotonic() - t0, 2), skipped="ub=0")
+            return None
+        # Tách khỏi start_frac (C2.1): luôn so trần MAX_ITEMS với mốc cố định 0.5*ub để không dịch ngưỡng nhường C1
+        if max_n < 1 or max_n < max(1, int(0.5 * ub)):
+            if log is not None:
+                log.update(ub=ub, max_n=max_n, skipped=f"max_n={max_n} < 0.5*ub ({int(0.5 * ub)}*{per_set} > {MAX_ITEMS})")
+            return None
+
+        def _safe_try(n_val, step_dl, step_opts):
+            nonlocal attempt_id
+            attempt_id += 1
+            step_seed = _attempt_seed(seed, attempt_id, n_val, eff_orient)
+            try:
+                # Gọi giữ đúng 13 tham số vị trí cho tương thích monkeypatch trong test cũ
+                if _try_n is _TRY_N_ORIG:
+                    sym_d = bool(step_opts.get("sym_dedup", False))
+                    # M5: dùng đúng khoảng cách `sep1` của pha 1 khi `ws_free` bật `ws_sep1 != sep` để lọc góc nhất quán
+                    eff_sep1 = float(step_opts.get("ws_sep1", sep)) if (step_opts.get("ws_free") and eff_orient != "free") else sep
+                    ckey = (eff_orient, eff_sep1, wall_reclaim, sym_d)
+                    if ckey not in prepped_cache:
+                        p_dl2 = min(step_dl, hard_join_dl - 0.05)
+                        p_st2, _ub_p, _ov2, prep2, _ub2, p_err2 = val_client.prep(
+                            eff_orient, eff_sep1, wall_reclaim, sym_d, False, p_dl2,
+                        )
+                        if p_st2 != "ok" or prep2 is None:
+                            st_p = STATUS_DEADLINE if p_st2 == "timeout" else STATUS_IPC_ERROR
+                            attempts.append(dict(n=n_val, status=st_p, kill_reason=f"prep_{p_st2}:{p_err2}"))
+                            return st_p, None, None, str(p_err2)
+                        prepped_cache[ckey] = prep2
+                    run_opts = dict(step_opts, _prepped=prepped_cache[ckey])
+                    raw = _try_n(
+                        ctx, inp, spec, n_val, step_dl, t0, workers, sep, step_seed,
+                        eff_orient, run_opts, trace, wmin, attempts=attempts, hard_join_deadline=hard_join_dl,
+                        wmin_raw=wmin_raw, val_client=val_client, verified_json_box=verified_json_box,
+                    )
+                else:
+                    raw = _try_n(
+                        ctx, inp, spec, n_val, step_dl, t0, workers, sep, step_seed,
+                        eff_orient, step_opts, trace, wmin,
+                    )
+                st_raw, out_val, w_ok, err_val = raw
+                return _norm_status(st_raw), out_val, w_ok, err_val
+            except Exception as e:
+                err_s = f"{type(e).__name__}: {e}"
+                trace.append((n_val, round(time.monotonic() - t0, 1), None, f"exc:{err_s[:80]}"))
+                attempts.append(dict(n=n_val, status=STATUS_IPC_ERROR, kill_reason=f"coordinator_exc:{type(e).__name__}"))
+                return STATUS_IPC_ERROR, None, None, err_s
+
+        # --- Pha A: tìm nghiệm hợp lệ đầu tiên lo >= 1 ---
+        n = max(1, min(max_n, int(start_frac * ub)))
+        n_half = max(1, min(max_n, int(0.5 * ub)))
+        probe_ceiling = None
+        probe_wmin = None
+
+        while lo == 0 and time.monotonic() < deadline - 1.5:
+            rem = deadline - time.monotonic()
+            cap = min(rem, max(10.0, probe_cap_frac * rem)) if n > 1 else min(rem, max(12.0, 0.40 * rem))
+            probe_opts = dict(opts, ws_free=False, finish_pad=min(float(opts.get("finish_pad", 0.0)), 1.0))
+            st, out, w_ok, err = _safe_try(n, min(deadline, time.monotonic() + cap), probe_opts)
+            if st == STATUS_ACCEPTED:
+                lo, last_w = n, w_ok
+                # L1: dùng mốc `final_received_raw` tại thời điểm chấp nhận thay vì thời gian sau teardown
+                acc_t = (attempts[-1].get("final_received_raw") if attempts else None)
+                t_acc = round(acc_t if acc_t is not None else (time.monotonic() - t0), 3)
+                incumbent = (n, out, w_ok, t_acc, attempt_id)
+                break
+            if st == STATUS_NATIVE_ERROR:
+                if eff_orient != "free":
+                    eff_orient = "free"
+                    continue
+                if log is not None:
+                    log.update(ub=ub, ub_inflated_est=ub_infl_est, trace=trace, attempts=attempts,
+                               t=round(time.monotonic() - t0, 2), err=err)
+                return None
+            if st in (STATUS_SYSTEM_ERROR, STATUS_CHILD_CRASH, STATUS_IPC_ERROR, STATUS_VAL_ERROR, STATUS_SKIPPED):
+                if log is not None:
+                    log.update(ub=ub, ub_inflated_est=ub_infl_est, trace=trace, attempts=attempts,
+                               t=round(time.monotonic() - t0, 2), err=err)
+                return None
+            if probe_ceiling is None or n < probe_ceiling:
+                probe_ceiling = n
+                # Không kế thừa `probe_wmin` cũ của mức n cao hơn khi mức thấp hơn thiếu telemetry độ rộng (L2)
+                probe_wmin = wmin_raw.get(n, wmin[n][0]) if n in wmin else None
+            elif n == probe_ceiling and n in wmin:
+                probe_wmin = wmin_raw.get(n, wmin[n][0])
+            if n == 1:
+                if log is not None:
+                    log.update(ub=ub, ub_inflated_est=ub_infl_est, trace=trace, attempts=attempts,
+                               t=round(time.monotonic() - t0, 2), wmin_fail=wmin.get(1))
+                return None
+            # Nếu khởi đầu cao hơn 50% (vd start_frac=0.70) mà probe thất bại: chặn trên ở mức 50% an toàn
+            w_n = wmin_raw.get(n, wmin[n][0]) if n in wmin else None
+            if w_n is not None and w_n > L:
+                n_down = max(1, min(n - 1, int(n * L / w_n * 0.90)))
+                if n > n_half:
+                    n_down = min(n_down, n_half)
             else:
-                n_try = (lo + jump_ceiling) // 2
-        elif jump_ceiling is None and last_w is not None:
-            n_try = min(max_n, max(lo + 1, int(lo * L / max(last_w, 1e-9))))
-        else:
-            n_try = lo + 1
+                n_down = n_half if n > n_half else max(1, n // 2)
+            n = n_down
 
-        is_frontier = (n_try == lo + 1)
-        if is_frontier:
-            step_dl = deadline
-            step_opts = opts
-        else:
-            cap = min(rem, max(10.0, 0.25 * rem))
-            step_dl = time.time() + cap
-            step_opts = dict(opts, ws_free=False)
+        if incumbent is None:
+            if log is not None:
+                log.update(ub=ub, ub_inflated_est=ub_infl_est, trace=trace, attempts=attempts,
+                           t=round(time.monotonic() - t0, 2), wmin_fail=wmin.get(n))
+            return None
 
-        attempt_id += 1
-        st, out, w_ok, err = _try_n(
-            ctx, inp, spec, n_try, step_dl, t0, workers, sep, seed + 100 * attempt_id + n_try,
-            eff_orient, step_opts, trace, wmin,
-        )
-        if st == "ok":
-            lo, best, last_w = n_try, out, w_ok
-            consec_overshoots = 0
-            if jump_ceiling is not None and lo >= jump_ceiling:
-                jump_ceiling, ceil_wmin = None, None
-            continue
-        if st == "err":
-            if eff_orient != "free":
-                eff_orient = "free"
-                continue
-            last_failed_n = n_try
-            break
-        if is_frontier:
-            last_failed_n = n_try
-            break
-        jump_ceiling = n_try
-        ceil_wmin = wmin[n_try][0] if n_try in wmin else None
-        consec_overshoots += 1
-        last_w = None
+        # --- Pha B: leo thang có chặn overshoot (khung mềm) + tìm kiếm tối đa tại đúng biên lo + 1 ---
+        # Bọc toàn bộ Pha B + cập nhật log trong try/except để KHÔNG ngoại lệ nào làm mất `incumbent` đã chấp nhận!
+        jump_ceiling = probe_ceiling if (probe_ceiling is not None and probe_ceiling > lo) else None
+        ceil_wmin = probe_wmin if jump_ceiling is not None else None
+        consec_overshoots = 0
 
-    if log is not None:
-        log.update(
-            ub=ub,
-            trace=trace,
-            t=round(time.time() - t0, 1),
-            wmin_fail=wmin.get(last_failed_n) if last_failed_n is not None else None,
-            orient_used=eff_orient,
-        )
-    return best
+        try:
+            # Thoát ngay chỉ khi đạt cận trên chứng nhận `lo >= ub` (không dùng MAX_ITEMS làm chứng nhận tối ưu)
+            while lo + 1 <= max_n and lo < ub and time.monotonic() < deadline - 1.5:
+                rem = deadline - time.monotonic()
+                if jump_ceiling is not None and jump_ceiling > lo + 1:
+                    if consec_overshoots <= 1 and ceil_wmin is not None and math.isfinite(ceil_wmin) and ceil_wmin > L:
+                        n_try = int(jump_ceiling * L / ceil_wmin * 0.96)
+                        n_try = max(lo + 1, min(jump_ceiling - 1, n_try))
+                    else:
+                        n_try = (lo + jump_ceiling) // 2
+                elif jump_ceiling is not None and jump_ceiling == lo + 1:
+                    if not soft_ceil:
+                        break
+                    n_try = lo + 1
+                elif jump_ceiling is None and last_w is not None and math.isfinite(last_w) and last_w > 1e-9:
+                    n_try = min(max_n, max(lo + 1, int(lo * L / last_w)))
+                else:
+                    n_try = lo + 1
+
+                is_frontier = (n_try == lo + 1)
+                if is_frontier:
+                    step_dl = deadline
+                    step_opts = opts
+                else:
+                    cap = min(rem, max(10.0, jump_cap_frac * rem))
+                    step_dl = min(deadline, time.monotonic() + cap)
+                    step_opts = dict(opts, ws_free=False, finish_pad=min(float(opts.get("finish_pad", 0.0)), 1.0))
+
+                st, out, w_ok, err = _safe_try(n_try, step_dl, step_opts)
+                if st == STATUS_ACCEPTED:
+                    prev_incumbent = incumbent
+                    lo = n_try
+                    last_w = w_ok if (w_ok is not None and math.isfinite(w_ok)) else None
+                    acc_t = (attempts[-1].get("final_received_raw") if attempts else None)
+                    t_acc = round(acc_t if acc_t is not None else (time.monotonic() - t0), 3)
+                    incumbent = (n_try, out, last_w, t_acc, attempt_id)
+                    consec_overshoots = 0
+                    if jump_ceiling is not None and lo >= jump_ceiling:
+                        jump_ceiling, ceil_wmin = None, None
+                    continue
+                if st == STATUS_NATIVE_ERROR:
+                    if eff_orient != "free":
+                        eff_orient = "free"
+                        continue
+                    last_failed_n = n_try
+                    break
+                if st in (STATUS_SYSTEM_ERROR, STATUS_CHILD_CRASH, STATUS_IPC_ERROR, STATUS_VAL_ERROR, STATUS_SKIPPED):
+                    last_failed_n = n_try
+                    break
+                if is_frontier:
+                    last_failed_n = n_try
+                    break
+                jump_ceiling = n_try
+                ceil_wmin = wmin_raw.get(n_try, wmin[n_try][0]) if n_try in wmin else None
+                consec_overshoots += 1
+                last_w = None
+        except Exception as pe:
+            trace.append((lo, round(time.monotonic() - t0, 1), None, f"phase_b_exc:{type(pe).__name__}"))
+
+        if log is not None:
+            try:
+                log.update(
+                    ub=ub,
+                    ub_inflated_est=ub_infl_est,
+                    n_best=incumbent[0],
+                    t_best=incumbent[3],
+                    trace=trace,
+                    attempts=attempts,
+                    t=round(time.monotonic() - t0, 2),
+                    wmin_fail=wmin.get(last_failed_n) if last_failed_n is not None else None,
+                    orient_used=eff_orient,
+                )
+                if prev_incumbent is not None:
+                    log["_fallback_out"] = prev_incumbent[1]
+            except Exception:
+                pass
+        return incumbent[1]
+    finally:
+        # Luôn xuất `verified_json_box` ra `log` trong outer finally để bảo toàn nghiệm RAM đã xác minh
+        # ngay cả khi Pha A thoát sớm do `val_overtime` và lỗi ghi đĩa checkpoint xảy ra đồng thời (H1).
+        if log is not None and verified_json_box:
+            try:
+                if verified_json_box.get("json") is not None:
+                    log["_verified_json"] = verified_json_box["json"]
+                    log["_verified_json_n"] = int(verified_json_box.get("n", 0))
+            except Exception:
+                pass
+        if val_client is not None:
+            val_client.close(join_deadline=hard_join_dl)
+
+
+_TRY_N_ORIG = _try_n

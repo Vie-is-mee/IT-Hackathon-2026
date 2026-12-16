@@ -92,7 +92,7 @@ class Layout:
                 self._garr = np.array(self.geoms, dtype=object)
                 self._rarr = np.array(self.rad)
                 for i in order:
-                    if deadline and time.time() > deadline:
+                    if deadline and time.monotonic() > deadline:
                         return
                     self._slide(i, axis, bb)
 
@@ -182,7 +182,7 @@ def improve(pk, full, deadline, rng=None, verbose=False):
 def improve_layout(pk, lay, deadline, rng=None, verbose=False):
     lay.compact(deadline=deadline)
     next_sid = lay.n_sets()
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         grid, frontier = lay.raster()
         added = None
         for beta in (1.0, 0.5, 1.5):

@@ -14,15 +14,20 @@ Dùng:  python solver.py input.json output.json [--time 100]
 """
 import time
 
-T_ENTRY = time.time()  # mốc thời gian end-to-end: lấy trước khi nạp numpy/scipy/shapely
+T_ENTRY = time.monotonic()  # mốc thời gian monotonic end-to-end: lấy trước khi nạp numpy/scipy/shapely
 
 import argparse
+import hashlib
+import hmac
 import json
 import math
 import multiprocessing as mp
 import os
 import queue
 import sys
+import tempfile
+import threading
+import uuid
 
 # Giới hạn luồng BLAS trước khi nạp numpy: tránh mỗi tiến trình con giữ bộ đệm cho mọi nhân CPU
 for _v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
@@ -181,7 +186,7 @@ class Packer:
             src = (grid[:, x0:x0 + WW] > 0.5).astype(np.float32) + self.wall[:, x0:x0 + WW]
             S = rfft2(src, s=self.F, workers=FFT_WORKERS)
         for ori in t["oris"]:
-            if self.deadline and time.time() > self.deadline:  # hết giờ giữa lúc quét: dừng ngay
+            if self.deadline and time.monotonic() > self.deadline:  # hết giờ giữa lúc quét: dừng ngay
                 self.hit_deadline = True
                 return best
             max_cx = int(math.floor((self.L - ori.w) / res + 1e-9))
@@ -268,7 +273,7 @@ class Packer:
         for (s, ti) in items_by_group():
             if s in dropped:
                 continue
-            if deadline and time.time() > deadline:
+            if deadline and time.monotonic() > deadline:
                 # P0: hết giờ thì vẫn trả các bộ đã hoàn chỉnh (B0 trả None, vứt cả lời giải)
                 self.hit_deadline = True
                 break
@@ -400,7 +405,7 @@ class Packer:
         for (s, ti) in items_by_group():
             if s in dropped:
                 continue
-            if deadline and time.time() > deadline:
+            if deadline and time.monotonic() > deadline:
                 self.hit_deadline = True
                 break
             t = self.types[ti]
@@ -463,8 +468,8 @@ def ruin_recreate(pk, recs, deadline, rng, ub):
         return (len({r[0] for r in rs}), -max((r[2] + r[1].w for r in rs), default=0.0))
 
     best, tries, acc = recs, 0, 0
-    pk.rr_t_acc = None  # chẩn đoán: thời điểm (epoch) lần nhận cuối
-    while time.time() < deadline:
+    pk.rr_t_acc = None  # chẩn đoán: thời điểm (monotonic) lần nhận cuối
+    while time.monotonic() < deadline:
         right = {}
         for r in best:
             right[r[0]] = max(right.get(r[0], 0.0), r[2] + r[1].w)
@@ -482,7 +487,7 @@ def ruin_recreate(pk, recs, deadline, rng, ub):
             break
         if key(pk.last_recs) > key(best):
             best, acc = pk.last_recs, acc + 1
-            pk.rr_t_acc = time.time()
+            pk.rr_t_acc = time.monotonic()
     return best, tries, acc
 
 
@@ -533,7 +538,7 @@ def worker(args, report=None):
     FFT_WORKERS = fftw
     from compact import Layout, improve, improve_layout
     rng = np.random.default_rng(1000 + wid)
-    t_start = time.time()
+    t_start = time.monotonic()
     greedy_end = t_start + float(CFG_OVERRIDE.get("greedy_frac", 0.4)) * (deadline - t_start)  # E09: tỉ lệ thời gian greedy
     packers = {}
     best = None  # (n, -length, pk, full, cfg)
@@ -541,12 +546,12 @@ def worker(args, report=None):
     run_times = []  # thời gian mỗi lượt greedy (gồm dựng Packer nếu có)
     guard = bool(CFG_OVERRIDE.get("greedy_guard"))
     gns, t_best = [], None  # chẩn đoán: n từng lượt greedy, thời điểm có bản greedy tốt nhất
-    while time.time() < greedy_end or best is None:
-        if time.time() > deadline and best is not None:
+    while time.monotonic() < greedy_end or best is None:
+        if time.monotonic() > deadline and best is not None:
             break
-        if guard and best is not None and time.time() + max(run_times) > greedy_end:
+        if guard and best is not None and time.monotonic() + max(run_times) > greedy_end:
             break  # E03b: lượt mới nhiều khả năng vượt mốc greedy -> để thời gian cho improve
-        t_run = time.time()
+        t_run = time.monotonic()
         cfg = random_config(rng, k)
         k += 1000
         key = (cfg["res"], cfg["extra"], cfg["back"])
@@ -561,12 +566,12 @@ def worker(args, report=None):
             full = pk.run_inc(ub, cfg["order"], deadline, rng, cfg["group"])
         else:
             full = pk.run(ub, cfg["order"], deadline, rng, cfg["group"])
-        run_times.append(time.time() - t_run)
+        run_times.append(time.monotonic() - t_run)
         gns.append(len(full))
         cand = (len(full), -used_length(full, None if inc else pk.res))
         if best is None or cand > best[:2]:
             best = (cand[0], cand[1], pk, full, cfg, list(pk.last_recs) if inc else None)
-            t_best = round(time.time() - t_start, 1)
+            t_best = round(time.monotonic() - t_start, 1)
             if report is not None:  # checkpoint ngay khi có lời giải tốt hơn
                 report("ckpt", (best[0], best[1], _out(pk, full, cfg), cfg))
         if pk.hit_deadline:
@@ -587,7 +592,7 @@ def worker(args, report=None):
         t_acc = None if pk.rr_t_acc is None else round(pk.rr_t_acc - t_start, 1)
         cfg = dict(cfg, n_greedy=n, rr_tries=tries, rr_acc=acc, t_rr_acc=t_acc, t_greedy_end=None, **diag)
         return (len(full2), -used_length(full2, None), pk.to_output_mm(full2), cfg)
-    cfg = dict(cfg, n_greedy=n, t_greedy_end=round(time.time() - t_start, 2), **diag)  # E03a: đo đóng góp của improve
+    cfg = dict(cfg, n_greedy=n, t_greedy_end=round(time.monotonic() - t_start, 2), **diag)  # E03a: đo đóng góp của improve
     try:
         if cfg.get("inc"):
             lay = improve_layout(pk, Layout.from_mm(pk, full), deadline, rng)
@@ -604,13 +609,14 @@ def _out(pk, full, cfg):
     return pk.to_output_mm(full) if cfg.get("inc") else pk.to_output(full)
 
 
-def _proc_main(wargs, q):
-    """Thân tiến trình con: gửi checkpoint + kết quả cuối qua hàng đợi; lỗi không làm mất checkpoint đã gửi."""
+def _proc_main(wargs, conn):
+    """Thân tiến trình con C1: gửi checkpoint + kết quả cuối qua Pipe một chiều (không dùng mp.Queue chặn);
+    lỗi không làm mất checkpoint đã gửi."""
     wid = wargs[1]
     fault = os.environ.get("NEST_FAULT", "")  # chỉ dùng cho test: "crash:<wid>" hoặc "hang:<wid>"
 
     def report(kind, r):
-        q.put((kind, wid, r))
+        conn.send((kind, wid, r))
         if fault == f"hang:{wid}":
             time.sleep(10 ** 6)
 
@@ -618,44 +624,255 @@ def _proc_main(wargs, q):
         if fault == f"crash:{wid}":
             raise RuntimeError("fault injection")
         res = worker(wargs, report=report)
-        q.put(("final", wid, res))
+        conn.send(("final", wid, res))
     except BaseException as e:  # gồm MemoryError
         try:
-            q.put(("error", wid, f"{type(e).__name__}: {e}"))
+            conn.send(("error", wid, f"{type(e).__name__}: {e}"))
         except BaseException:
+            pass
+    finally:
+        try:
+            conn.close()
+        except Exception:
             pass
 
 
-def select_valid(inp, results, verbose=False):
-    """Chọn ứng viên tốt nhất (n, -length) ĐÃ qua validator độc lập. Không ứng viên nào hợp lệ thì thử gỡ
-    các bộ vi phạm rồi kiểm lại toàn bộ; cuối cùng trả bố cục rỗng (hợp lệ, n = 0)."""
-    from validator import check as vcheck
+def select_valid(inp, results, verbose=False, deadline=None, verify_serialized=False):
+    """Chọn ứng viên tốt nhất (n, -length) ĐÃ qua validator độc lập. Khi có `deadline` (đồng hồ monotonic),
+    mọi lượt kiểm định đều chạy cô lập có hạn cứng để không bao giờ ăn vào ngân sách `reserve` (H4).
+    Khi `verify_serialized=True`, kèm sẵn `rep['verified_json']` đã tái kiểm định JSON để `dump()` xuất bản trực tiếp
+    không cần spawn lại validator (H2). Không ứng viên nào hợp lệ thì thử gỡ các bộ vi phạm rồi kiểm lại toàn bộ;
+    cuối cùng trả bố cục rỗng."""
+    def _vcheck(obj):
+        if deadline is not None:
+            rem = deadline - time.monotonic()
+            if rem <= 0.05:
+                return None, True
+            try:
+                import sparrow_engine
+                rep, verr = sparrow_engine.bounded_vcheck_out(inp, obj, deadline, verify_serialized=verify_serialized)
+            except Exception as ve:
+                _safe_stderr(f"[validator] lỗi khởi tạo kiểm định có hạn: {type(ve).__name__}: {ve}")
+                return None, False
+            if verr is not None:
+                _safe_stderr(f"[validator] kiểm định có hạn lỗi/quá hạn: {verr}")
+                is_budget = any(k in str(verr) for k in ("deadline", "timeout", "overtime"))
+                return None, is_budget
+            return rep, False
+        from validator import check as vcheck, load_json_strict
+        rep = vcheck(inp, obj)
+        if verify_serialized and rep["valid"] and int(rep["n_strict"]) > 0:
+            n_s = int(rep["n_strict"])
+            import sparrow_engine
+            for maker in (lambda: sparrow_engine._round_out_9(obj), lambda: obj):
+                try:
+                    raw_s = json.dumps(maker(), allow_nan=False)
+                    rep_s = vcheck(inp, load_json_strict(raw_s))
+                    if rep_s["valid"] and int(rep_s["n_strict"]) == n_s:
+                        rep["verified_json"] = raw_s
+                        break
+                except Exception:
+                    continue
+        return rep, False
+
     results = sorted((r for r in results if r is not None), key=lambda r: (r[0], r[1]), reverse=True)
-    for r in results:
-        rep = vcheck(inp, r[2])
+    first_cand_rep = None
+    best_unserialized = None
+    for idx, r in enumerate(results):
+        if deadline is not None and time.monotonic() >= deadline - 0.05:
+            break
+        rep, hit_budget = _vcheck(r[2])
+        if rep is None:
+            # M2: chỉ dừng vòng kiểm định khi thực sự cạn ngân sách thời gian; lỗi spawn/IPC thoáng qua thì thử ứng viên kế!
+            if hit_budget:
+                break
+            continue
+        if first_cand_rep is None:
+            first_cand_rep = (r[2], rep)
         if rep["valid"]:
-            return r[2], rep
-        print(f"[validator] loại ứng viên n={r[0]}: {rep['errors'][:2]}", file=sys.stderr)
-    if results:
-        out = results[0][2]
-        rep = vcheck(inp, out)
-        bad = set(rep["bad_sets"])
+            # H2: khi yêu cầu `verify_serialized=True`, chỉ dừng ngay nếu có `verified_json` xuất bản được;
+            # nếu không tái kiểm định được JSON -> giữ dự phòng và tiếp tục tìm checkpoint xuất bản được!
+            if (not verify_serialized) or int(rep.get("n_strict") or 0) == 0 or rep.get("verified_json"):
+                return r[2], rep
+            if best_unserialized is None:
+                best_unserialized = (r[2], rep)
+            _safe_stderr(f"[validator] ứng viên n={r[0]} thiếu verified_json sau serialize, tìm checkpoint xuất bản được")
+            continue
+        _safe_stderr(f"[validator] loại ứng viên n={r[0]}: {rep['errors'][:2]}")
+    if first_cand_rep is not None and (deadline is None or time.monotonic() < deadline - 0.1):
+        # M1: sửa đúng ứng viên tương ứng với báo cáo `bad_sets` đã tạo ra nó
+        out, first_rep = first_cand_rep
+        bad = set(first_rep["bad_sets"])
         keep = [p for p in out["placements"] if str(p.get("set_id")) not in bad]
         ids = {s: k + 1 for k, s in enumerate(sorted({p["set_id"] for p in keep}))}
         out2 = {"placements": [dict(p, set_id=ids[p["set_id"]]) for p in keep]}
-        rep2 = vcheck(inp, out2)
-        if rep2["valid"]:
-            return out2, rep2
+        rep2, _ = _vcheck(out2)
+        if rep2 is not None and rep2["valid"]:
+            if (not verify_serialized) or int(rep2.get("n_strict") or 0) == 0 or rep2.get("verified_json"):
+                return out2, rep2
+            if best_unserialized is None or int(rep2.get("n_strict") or 0) > int(best_unserialized[1].get("n_strict") or 0):
+                best_unserialized = (out2, rep2)
+    if best_unserialized is not None:
+        return best_unserialized
     out = {"placements": []}
-    return out, vcheck(inp, out)
+    return out, {"valid": True, "n_strict": 0, "errors": [], "bad_sets": []}
 
 
-def _solve_sparrow(inp, hard, verbose, workers=None):
-    """E15–E18: engine sparrow; None nếu thiếu spyrrow / lỗi / không ra lời giải (khi đó solve() chạy đường cũ với thời gian còn lại)."""
+def _cgroup_cpu_quota():
+    """Đọc giới hạn CPU cgroup Linux (v2 rồi v1) để tránh oversubscription trong container (M4)."""
+    try:
+        with open("/sys/fs/cgroup/cpu.max", "r", encoding="utf-8") as f:
+            parts = f.read().strip().split()
+            if len(parts) >= 2 and parts[0] != "max":
+                q, p = int(parts[0]), int(parts[1])
+                if q > 0 and p > 0:
+                    return max(1, q // p)
+    except (OSError, ValueError):
+        pass
+    try:
+        with open("/sys/fs/cgroup/cpu/cpu.cfs_quota_us", "r", encoding="utf-8") as fq, \
+             open("/sys/fs/cgroup/cpu/cpu.cfs_period_us", "r", encoding="utf-8") as fp:
+            q, p = int(fq.read().strip()), int(fp.read().strip())
+            if q > 0 and p > 0:
+                return max(1, q // p)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _available_cpus():
+    avail = None
+    if hasattr(os, "sched_getaffinity"):
+        try:
+            n = len(os.sched_getaffinity(0))
+            if n >= 1:
+                avail = n
+        except OSError:
+            pass
+    if avail is None:
+        avail = max(1, os.cpu_count() or 4)
+    cg = _cgroup_cpu_quota()
+    if cg is not None:
+        avail = max(1, min(avail, cg))
+    return avail
+
+
+def _default_sp_workers(workers):
+    avail = _available_cpus()
+    if "sp_workers" in CFG_OVERRIDE and CFG_OVERRIDE["sp_workers"] is not None:
+        return max(1, min(int(CFG_OVERRIDE["sp_workers"]), avail, 16))
+    if workers is not None:
+        return max(1, min(int(workers), avail, 16))
+    return max(1, min(8, avail))
+
+
+_STDERR_Q = None
+_STDERR_TH = None
+_STDERR_LOCK = threading.Lock()
+
+
+def _stderr_writer(q):
+    while True:
+        msg = q.get()
+        if msg is None:
+            q.task_done()
+            break
+        try:
+            # H3: ghi trực tiếp bằng mô tả tệp OS (`os.write`) khi stderr là fd thật, tuyệt đối KHÔNG
+            # giữ khóa hay đổ vào bộ đệm Python `sys.stderr` -> `mp.Process.start()` và `Py_Finalize`
+            # không bao giờ bị treo dù ống stderr phía consumer đầy cứng!
+            fd = None
+            try:
+                if sys.stderr is not None and hasattr(sys.stderr, "fileno"):
+                    fd = sys.stderr.fileno()
+            except Exception:
+                fd = None
+            if fd is not None and isinstance(fd, int) and fd >= 0:
+                data = (msg + "\n").encode("utf-8", errors="replace")
+                mv = memoryview(data)
+                written = 0
+                while written < len(mv):
+                    n_w = os.write(fd, mv[written:])
+                    if n_w <= 0:
+                        break
+                    written += n_w
+            elif sys.stderr is not None:
+                sys.stderr.write(msg + "\n")
+        except BaseException:
+            pass
+        finally:
+            q.task_done()
+
+
+def _safe_stderr(msg):
+    """H2: ghi chẩn đoán PHI-CHẶN tuyệt đối ra stderr qua hàng đợi có giới hạn + luồng daemon.
+    Kể cả khi ống stderr của harness bị đầy và người đọc bị treo, `_safe_stderr()` KHÔNG BAO GIỜ chặn
+    đường nóng `solve()` / `dump()` hay làm trễ hạn cứng (kể cả khi verbose=False)."""
+    global _STDERR_Q, _STDERR_TH
+    try:
+        with _STDERR_LOCK:
+            if _STDERR_Q is None:
+                q = queue.Queue(maxsize=128)
+                th = threading.Thread(target=_stderr_writer, args=(q,), daemon=True)
+                th.start()
+                _STDERR_Q = q
+                _STDERR_TH = th
+        _STDERR_Q.put_nowait(str(msg))
+    except BaseException:
+        pass
+
+
+def _flush_stderr(timeout=0.05):
+    """Xả tối đa `timeout` giây hàng đợi stderr sau khi đã xuất bản xong file đích (không bao giờ treo)."""
+    q = _STDERR_Q
+    if q is None:
+        return
+    dl = time.monotonic() + max(0.0, float(timeout))
+    while q.unfinished_tasks > 0 and time.monotonic() < dl:
+        time.sleep(0.002)
+
+
+def _call_bounded(fn, deadline):
+    """H3: chạy tác vụ đọc/xác thực/phân tích cục bộ trong luồng daemon có hạn cứng `deadline`.
+    Trả `(ok_bool, result_or_None, err_or_None)`; `ok_bool=False` khi hết hạn hoặc ngoại lệ."""
+    if deadline is None:
+        try:
+            return True, fn(), None
+        except Exception as e:
+            return False, None, e
+    rem = deadline - time.monotonic()
+    if rem <= 0.0:
+        return False, None, TimeoutError("deadline_expired")
+    box = {}
+    ev = threading.Event()
+
+    def _work():
+        try:
+            box["res"] = fn()
+        except BaseException as e:
+            box["err"] = e
+        finally:
+            ev.set()
+
+    try:
+        threading.Thread(target=_work, daemon=True).start()
+    except Exception as e:
+        return False, None, e
+    if not ev.wait(timeout=rem):
+        return False, None, TimeoutError("bounded_timeout")
+    if "err" in box:
+        return False, None, box["err"]
+    return True, box.get("res"), None
+
+
+def _solve_sparrow(inp, hard, verbose, workers=None, fallback_box=None, ckpt_path=None, ckpt_key=None,
+                   recover_deadline=None):
+    """E15–C2.1: engine sparrow; None nếu thiếu spyrrow / lỗi khởi tạo / không ra lời giải (khi đó solve() chạy đường cũ)."""
+    log = {}
+    out = None
     try:
         import sparrow_engine
-        log = {}
-        sp_workers = int(CFG_OVERRIDE.get("sp_workers", workers if workers is not None else (os.cpu_count() or 4)))
+        sp_workers = _default_sp_workers(workers)
         opts = {}
         for k_cfg, k_opt in (
             ("sp_wall_reclaim", "wall_reclaim"),
@@ -664,6 +881,14 @@ def _solve_sparrow(inp, hard, verbose, workers=None):
             ("sp_expl_frac", "expl_frac"),
             ("sp_iter_lim", "iter_no_imprv_limit"),
             ("sp_strike_lim", "strike_limit"),
+            ("sp_finish_pad", "finish_pad"),
+            ("sp_sym_dedup", "sym_dedup"),
+            ("sp_early_term", "early_termination"),
+            ("sp_n_cont_samp", "n_container_samples"),
+            ("sp_n_foc_samp", "n_focussed_samples"),
+            ("sp_probe_cap_frac", "probe_cap_frac"),
+            ("sp_jump_cap_frac", "jump_cap_frac"),
+            ("sp_soft_ceil", "soft_ceil"),
             ("sp_ws_free", "ws_free"),
             ("sp_ws_frac", "ws_frac"),
             ("sp_ws_exact", "ws_exact"),
@@ -674,91 +899,387 @@ def _solve_sparrow(inp, hard, verbose, workers=None):
         ):
             if k_cfg in CFG_OVERRIDE:
                 opts[k_opt] = CFG_OVERRIDE[k_cfg]
+        sp_hard = hard - 0.5
         out = sparrow_engine.ladder(
             inp,
-            hard - time.time() - 0.5,
+            max(0.0, sp_hard - time.monotonic()),
             float(CFG_OVERRIDE.get("sp_start", 0.5)),
             sp_workers,
-            float(CFG_OVERRIDE.get("sp_sep", 1.02)),
+            float(CFG_OVERRIDE.get("sp_sep", DEFAULT_CFG["sp_sep"])),
             int(CFG_OVERRIDE.get("sp_seed", 0)),
             log,
-            str(CFG_OVERRIDE.get("sp_orient", "mrr4")),
+            str(CFG_OVERRIDE.get("sp_orient", DEFAULT_CFG["sp_orient"])),
             opts=opts,
+            hard_deadline=sp_hard,
+            join_deadline=hard,
+            ckpt_path=ckpt_path,
+            ckpt_key=ckpt_key,
         )
-        if verbose:
-            print("sparrow=" + json.dumps(log), file=sys.stderr)
-        return out
     except Exception as e:
-        print(f"sparrow lỗi: {type(e).__name__}: {e}", file=sys.stderr)
+        _safe_stderr(f"sparrow lỗi: {type(e).__name__}: {e}")
+        out = None
+    finally:
+        # Luôn trích `_verified_json` & `_fallback_out` kể cả khi `ladder()` ném ngoại lệ (H2)
+        fb_out = log.pop("_fallback_out", None)
+        v_json = log.pop("_verified_json", None)
+        v_json_n = int(log.pop("_verified_json_n", 0) or 0)
+        if fallback_box is not None:
+            if fb_out is not None:
+                fallback_box["out"] = fb_out
+            if v_json is not None and v_json_n >= int(fallback_box.get("verified_json_n") or 0):
+                fallback_box["verified_json"] = v_json
+                fallback_box["verified_json_n"] = v_json_n
+    # H1: xếp hạng THỐNG NHẤT mọi nguồn hợp lệ (`out`, `fb_out`, `verified_json`) kể cả khi `out` không rỗng
+    # (vd `ladder` trả 12 bộ nhưng `val_overtime` vừa kiểm xong 13 bộ trong `verified_json` -> public `solve()` phải trả 13!).
+    try:
+        out_n = _count_sets_in_out(out) if out is not None else 0
+    except MemoryError:
+        out_n = 0
+    try:
+        fb_n = _count_sets_in_out(fb_out) if fb_out is not None else 0
+    except MemoryError:
+        fb_n = 0
+    best_cand = out
+    best_n = out_n
+    if fb_out is not None and fb_n > best_n:
+        best_cand = fb_out
+        best_n = fb_n
+    if isinstance(v_json, str) and v_json and v_json_n > best_n:
+        try:
+            from validator import load_json_strict
+            parsed_vj = load_json_strict(v_json)
+            if isinstance(parsed_vj, dict) and parsed_vj.get("placements"):
+                best_cand = parsed_vj
+                best_n = v_json_n
+        except Exception:
+            pass
+    # H1 + H3: khôi phục cả checkpoint HMAC đã xác thực trên đĩa ở tầng `solve()` (không chỉ riêng CLI `dump()`)
+    # với giới hạn thời gian cứng `recover_deadline` (không bao giờ treo vượt `reserve` trên tệp lớn/ổ đĩa chậm).
+    ckpt_io_err = False
+    ckpt_n_disk = 0
+    if ckpt_path and ckpt_key:
+        def _recover_from_disk():
+            import sparrow_engine
+            ck_n_l, ck_p_l = None, None
+            for _ck_try in range(2):
+                if recover_deadline is not None and time.monotonic() >= recover_deadline:
+                    return None, None, None
+                ck_n_l, ck_p_l = sparrow_engine._read_verified_ckpt_payload(ckpt_path, ckpt_key=ckpt_key)
+                if ck_n_l is not None:
+                    break
+                if _ck_try == 0:
+                    slp = 0.03 if recover_deadline is None else min(0.03, max(0.0, recover_deadline - time.monotonic()))
+                    if slp > 0.0:
+                        time.sleep(slp)
+            if ck_n_l is None:
+                return None, None, None
+            parsed_l = None
+            if int(ck_n_l) > best_n and ck_p_l:
+                from validator import load_json_strict
+                parsed_l = load_json_strict(ck_p_l)
+            return int(ck_n_l), ck_p_l, parsed_l
+
+        ok_rec, res_rec, _err_rec = _call_bounded(_recover_from_disk, recover_deadline)
+        if not ok_rec or res_rec is None or res_rec[0] is None:
+            ckpt_io_err = True
+        else:
+            ckpt_n_disk, ck_payload, parsed_ck = res_rec
+            if ckpt_n_disk > best_n and ck_payload:
+                if isinstance(parsed_ck, dict) and parsed_ck.get("placements"):
+                    best_cand = parsed_ck
+                    best_n = ckpt_n_disk
+                    if fallback_box is not None and ckpt_n_disk >= int(fallback_box.get("verified_json_n") or 0):
+                        fallback_box["verified_json"] = ck_payload
+                        fallback_box["verified_json_n"] = ckpt_n_disk
+                        fallback_box["out"] = parsed_ck
+                else:
+                    ckpt_io_err = True
+    if fallback_box is not None:
+        fallback_box["ckpt_checked"] = True
+        fallback_box["ckpt_io_err"] = ckpt_io_err
+        fallback_box["ckpt_n_disk"] = ckpt_n_disk
+        fallback_box["returned_n"] = best_n
+    out = best_cand
+    if out is None:
         return None
-
-
-def solve(inp, time_limit=100.0, verbose=False, workers=None, t_start=None, reserve=2.0):
-    """time_limit là ngân sách end-to-end tính từ t_start (mặc định: lúc gọi solve).
-    reserve: giây dành cho kiểm lời giải + ghi file sau khi dừng tìm kiếm."""
-    t0 = time.time() if t_start is None else t_start
-    hard = t0 + time_limit - reserve  # coordinator dừng cứng tại đây
-    deadline = hard - 1.0  # worker dừng mềm sớm hơn để kịp gửi kết quả
-    if CFG_OVERRIDE.get("engine") == "sparrow":  # E15
-        out = _solve_sparrow(inp, hard, verbose, workers=workers)
-        if out is not None:
-            return out
-        if hard - time.time() < 2.0:  # không đủ thời gian khởi động pool dự phòng -> trả rỗng an toàn đúng hạn
-            return {"placements": []}
-    if workers is None:
-        workers = max(1, min(12, (os.cpu_count() or 2) // 2))
-    results, log = [], []
-    if workers == 1:
-        results = [worker((inp, 0, deadline, -1))]
-    else:
-        for v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
-            os.environ[v] = "1"  # tiến trình con kế thừa biến môi trường này
-        ctx = mp.get_context("spawn")
-        q = ctx.Queue()
-        procs = [ctx.Process(target=_proc_main, args=((inp, w, deadline, 1, dict(CFG_OVERRIDE)), q), daemon=True) for w in range(workers)]
-        for p in procs:
-            p.start()
-        best_by = {}
-        finished = set()
-        while len(finished) < workers and time.time() < hard:
-            try:
-                kind, wid, r = q.get(timeout=max(0.01, min(0.5, hard - time.time())))
-            except queue.Empty:
-                if not any(p.is_alive() for p in procs) and q.empty():
-                    break  # mọi worker đã chết mà không gửi final
-                continue
-            if kind in ("ckpt", "final") and r is not None:
-                if wid not in best_by or (r[0], r[1]) > best_by[wid][:2]:
-                    best_by[wid] = r
-            if kind in ("final", "error"):
-                finished.add(wid)
-                if kind == "error":
-                    log.append(f"worker {wid}: {r}")
-        t_loop = time.time()
-        for p in procs:
-            if p.is_alive():
-                p.terminate()
-        for p in procs:
-            p.join(timeout=max(0.05, hard + 0.5 - time.time()))
-        log.append(f"loop_end={t_loop - t0:.2f}s join_end={time.time() - t0:.2f}s")
-        results = list(best_by.values())
-        if len(finished) < workers:
-            log.append(f"{workers - len(finished)} worker không kịp kết thúc, đã dừng cứng")
-    out, rep = select_valid(inp, results, verbose)
-    log.append(f"select_end={time.time() - t0:.2f}s")
     if verbose:
-        ns = sorted((r[0] for r in results if r is not None), reverse=True)
-        gi = [(r[3].get("n_greedy"), r[0], r[3].get("t_greedy_end")) for r in results if r is not None]
-        dg = [{k: r[3].get(k) for k in ("res", "g_runs", "g_ns", "t_gbest", "rr_tries", "rr_acc", "t_rr_acc")}
-              for r in results if r is not None]
-        print("diag=" + json.dumps(dg), file=sys.stderr)
-        print(f"n={rep['n_strict']} all={ns} greedy->final={gi} t={time.time() - t0:.1f}s {'; '.join(log)}", file=sys.stderr)
+        try:
+            _safe_stderr("sparrow=" + json.dumps(log))
+        except Exception as le:
+            _safe_stderr(f"sparrow log lỗi: {type(le).__name__}: {le}")
     return out
 
 
-def dump(out, path, inp=None):
-    """Ghi JSON (làm tròn 9 chữ số, cấm NaN/Inf), ghi tạm rồi os.replace. Nếu có inp: đọc lại file tạm,
-    kiểm bằng validator; bản làm tròn lỗi thì ghi bản đủ chính xác; vẫn lỗi thì ghi bố cục rỗng."""
+def solve(inp, time_limit=100.0, verbose=False, workers=None, t_start=None, reserve=3.0, _fallback_box=None,
+          _ckpt_path=None, _ckpt_key=None):
+    """time_limit là ngân sách end-to-end tính từ t_start (đồng hồ monotonic; mặc định: lúc gọi solve).
+    reserve: giây dành cho kiểm lời giải + ghi file sau khi dừng tìm kiếm (mặc định 3,0 s, thu hẹp cho test ngắn)."""
+    t0 = time.monotonic() if t_start is None else t_start
+    # H3: bảo đảm cửa sổ kiểm định (`sel_dl - hard`) và cửa sổ xuất bản (`dump_allowance`) LUÔN dương kể cả ở ngân sách rất ngắn (<= 2s).
+    eff_reserve = min(float(reserve), max(0.5, 0.25 * float(time_limit)))
+    eff_reserve = min(eff_reserve, max(0.2, 0.6 * float(time_limit)))
+    hard = t0 + float(time_limit) - eff_reserve  # coordinator dừng cứng tại đây
+    deadline = hard - min(1.0, max(0.2, 0.25 * max(0.0, hard - t0)))  # worker dừng mềm sớm hơn để kịp gửi kết quả
+    dump_allowance = min(0.5, 0.25 * eff_reserve)
+    fb = _fallback_box if _fallback_box is not None else {}
+    # C1 + H1: tự cấp checkpoint HMAC tạm cho lời gọi public `solve()`, dọn sạch trong `finally`,
+    # và tuyệt đối KHÔNG đặt `return` bên trong `finally:` để không ghi đè incumbent hợp lệ!
+    if CFG_OVERRIDE.get("engine") == "sparrow":  # E15–C2.1
+        own_ckpt = not _ckpt_path
+        eff_ckpt_path = _ckpt_path
+        eff_ckpt_key = _ckpt_key
+        if own_ckpt:
+            eff_ckpt_path = os.path.join(tempfile.gettempdir(), f"nest_solve_{os.getpid()}_{uuid.uuid4().hex[:12]}.ckpt")
+            eff_ckpt_key = os.urandom(32).hex()
+        recover_dl = t0 + float(time_limit) - max(0.35, 2.0 * dump_allowance)
+        try:
+            out = _solve_sparrow(
+                inp, hard, verbose, workers=workers, fallback_box=fb,
+                ckpt_path=eff_ckpt_path, ckpt_key=eff_ckpt_key, recover_deadline=recover_dl,
+            )
+        finally:
+            if own_ckpt and eff_ckpt_path:
+                # H1: chỉ xóa checkpoint tạm do public `solve()` tự cấp khi đã kiểm đọc thành công,
+                # không gặp lỗi I/O/tài nguyên thoáng qua, và kết quả trả về >= checkpoint trên đĩa.
+                safe_del_own = (
+                    bool(fb.get("ckpt_checked", False))
+                    and not fb.get("ckpt_io_err", False)
+                    and int(fb.get("returned_n", 0) or 0) >= int(fb.get("ckpt_n_disk", 0) or 0)
+                )
+                if safe_del_own:
+                    try:
+                        os.remove(eff_ckpt_path)
+                    except OSError:
+                        pass
+                else:
+                    _safe_stderr(
+                        f"giữ checkpoint dự phòng do lỗi phục hồi ({eff_ckpt_path}, "
+                        f"ret={fb.get('returned_n', 0)}, ckpt={fb.get('ckpt_n_disk')}, io_err={fb.get('ckpt_io_err')})"
+                    )
+        if out is not None:
+            return out
+        if hard - time.monotonic() < 2.0:  # không đủ thời gian khởi động pool dự phòng -> trả rỗng an toàn đúng hạn
+            return {"placements": []}
+    if workers is None:
+        workers = max(1, min(12, _available_cpus() // 2))
+    results, log = [], []
+    # Mọi nhánh C1 (kể cả workers=1) đều chạy cô lập qua tiến trình con + Pipe không chặn + kill cứng tại `hard` (H4)
+    for v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        os.environ[v] = "1"  # tiến trình con kế thừa biến môi trường này
+    ctx = mp.get_context("spawn")
+    local_q = queue.Queue()
+    procs, p_conns, readers = [], [], []
+    best_by = {}
+    first_by = {}
+    finished = set()
+
+    def _record_c1_cand(wid_, r_):
+        """H3 + M1: giữ lại lịch sử checkpoint theo từng worker (luôn giữ bản đầu tiên + tối đa 23 bản mới nhất,
+        KHÔNG khử trùng chỉ theo (n, -length) để bản final hợp lệ có cùng mục tiêu không bị bỏ sót)."""
+        if r_ is None:
+            return
+        if wid_ not in first_by:
+            first_by[wid_] = r_
+        hist = best_by.setdefault(wid_, [])
+        hist.append(r_)
+        if len(hist) > 23:
+            del hist[:-23]
+    t_loop = time.monotonic()
+    try:
+        import sparrow_engine as _sp_start_mod
+        _bounded_start = _sp_start_mod._start_proc_bounded
+    except Exception:
+        _bounded_start = None
+    try:
+        for w in range(max(1, int(workers))):
+            if time.monotonic() >= hard:
+                break
+            p_conn = c_conn = None
+            try:
+                p_conn, c_conn = ctx.Pipe(duplex=False)
+                fftw = -1 if int(workers) == 1 else 1
+                p = ctx.Process(target=_proc_main, args=((inp, w, deadline, fftw, dict(CFG_OVERRIDE)), c_conn), daemon=True)
+                if _bounded_start is not None:
+                    ok_s, err_s = _bounded_start(p, hard)
+                    if not ok_s:
+                        raise RuntimeError(err_s or "start_failed")
+                else:
+                    p.start()
+            except Exception as se:
+                log.append(f"worker {w} spawn lỗi: {se}")
+                if p_conn is not None:
+                    try:
+                        p_conn.close()
+                    except Exception:
+                        pass
+                continue
+            finally:
+                if c_conn is not None:
+                    try:
+                        c_conn.close()
+                    except Exception:
+                        pass
+            procs.append((w, p))
+            p_conns.append(p_conn)
+
+            def _c1_reader(wid_=w, conn_=p_conn):
+                try:
+                    while True:
+                        msg = conn_.recv()
+                        local_q.put(msg)
+                        if isinstance(msg, tuple) and msg and msg[0] in ("final", "error"):
+                            break
+                except BaseException as re:
+                    local_q.put(("eof", wid_, f"{type(re).__name__}: {re}"))
+
+            try:
+                rt = threading.Thread(target=_c1_reader, daemon=True)
+                rt.start()
+                readers.append(rt)
+            except Exception as te:
+                log.append(f"worker {w} reader lỗi: {te}")
+                finished.add(w)
+
+        n_started = len(procs)
+        while len(finished) < n_started and time.monotonic() < hard:
+            rem = hard - time.monotonic()
+            if rem <= 0.0:
+                break
+            try:
+                kind, wid, r = local_q.get(timeout=min(0.25, rem))
+            except queue.Empty:
+                if not any(p.is_alive() for _, p in procs) and not any(rt.is_alive() for rt in readers):
+                    break  # mọi worker & luồng đọc đã thoát
+                continue
+            if kind in ("ckpt", "final") and r is not None:
+                _record_c1_cand(wid, r)
+            if kind in ("final", "error", "eof"):
+                finished.add(wid)
+                if kind == "error":
+                    log.append(f"worker {wid}: {r}")
+    finally:
+        t_loop = time.monotonic()
+        for _, p in procs:
+            if p.is_alive():
+                try:
+                    p.kill()
+                except OSError:
+                    pass
+        for _, p in procs:
+            rem_j = max(0.0, hard + 0.3 - time.monotonic())
+            try:
+                p.join(timeout=min(0.2, rem_j))
+            except Exception:
+                pass
+        # H3: đồng bộ luồng đọc trước VÀ sau khi đóng `p_conns` với đếm hoàn tất rõ ràng trước khi xả `local_q`
+        for rt in readers:
+            rem_r = max(0.0, hard + 0.30 - time.monotonic())
+            if rem_r > 0.0:
+                try:
+                    rt.join(timeout=min(0.15, rem_r))
+                except RuntimeError:
+                    pass
+        for c in p_conns:
+            try:
+                c.close()
+            except Exception:
+                pass
+        for rt in readers:
+            if rt.is_alive():
+                rem_r2 = max(0.0, hard + 0.40 - time.monotonic())
+                if rem_r2 > 0.0:
+                    try:
+                        rt.join(timeout=min(0.05, rem_r2))
+                    except RuntimeError:
+                        pass
+        n_readers_alive = sum(1 for rt in readers if rt.is_alive())
+        if n_readers_alive:
+            log.append(f"c1_readers_alive={n_readers_alive}")
+        # Xả sạch mọi bản tin checkpoint/final đã vào local_q sau khi các luồng đọc đã dừng (H2/H3)
+        while True:
+            try:
+                kind, wid, r = local_q.get_nowait()
+            except queue.Empty:
+                break
+            if kind in ("ckpt", "final") and r is not None:
+                _record_c1_cand(wid, r)
+            if kind in ("final", "error", "eof"):
+                finished.add(wid)
+                if kind == "error":
+                    log.append(f"worker {wid}: {r}")
+    n_started = len(procs)
+    log.append(f"loop_end={t_loop - t0:.2f}s join_end={time.monotonic() - t0:.2f}s")
+    results = []
+    for wid_ in sorted(set(best_by) | set(first_by)):
+        seen_ids = set()
+        for cand in ([first_by[wid_]] if wid_ in first_by else []) + best_by.get(wid_, []):
+            if id(cand) not in seen_ids:
+                seen_ids.add(id(cand))
+                results.append(cand)
+    if len(finished) < n_started:
+        log.append(f"{n_started - len(finished)} worker không kịp kết thúc, đã dừng cứng")
+    sel_dl = t0 + float(time_limit) - dump_allowance
+    out, rep = select_valid(inp, results, verbose, deadline=sel_dl, verify_serialized=True)
+    if rep.get("valid") and int(rep.get("n_strict") or 0) > int(fb.get("verified_json_n") or 0):
+        vj = rep.get("verified_json")
+        if vj:
+            fb["verified_json"] = vj
+            fb["verified_json_n"] = int(rep["n_strict"])
+            fb["out"] = out
+    elif int(fb.get("verified_json_n") or 0) > int(rep.get("n_strict") or 0):
+        # H1: nếu đường fallback C1 ra kết quả kém hơn nghiệm đã kiểm định từ Sparrow, trả nghiệm tốt hơn cho caller!
+        if fb.get("out") is not None:
+            out = fb["out"]
+        elif isinstance(fb.get("verified_json"), str) and fb["verified_json"]:
+            try:
+                from validator import load_json_strict
+                parsed_fb = load_json_strict(fb["verified_json"])
+                if isinstance(parsed_fb, dict) and parsed_fb.get("placements"):
+                    out = parsed_fb
+            except Exception:
+                pass
+    log.append(f"select_end={time.monotonic() - t0:.2f}s")
+    if verbose:
+        try:
+            ns = sorted((r[0] for r in results if r is not None), reverse=True)
+            gi = [(r[3].get("n_greedy"), r[0], r[3].get("t_greedy_end")) for r in results if r is not None]
+            dg = [{k: r[3].get(k) for k in ("res", "g_runs", "g_ns", "t_gbest", "rr_tries", "rr_acc", "t_rr_acc")}
+                  for r in results if r is not None]
+            _safe_stderr("diag=" + json.dumps(dg))
+            _safe_stderr(f"n={rep['n_strict']} all={ns} greedy->final={gi} t={time.monotonic() - t0:.1f}s {'; '.join(log)}")
+        except Exception as le:
+            _safe_stderr(f"diag log lỗi: {type(le).__name__}: {le}")
+    return out
+
+
+def _count_sets_in_out(out):
+    """Đếm số bộ danh nghĩa an toàn với `set_id` unhashable hay `out` dị dạng (H4),
+    NHƯNG luôn truyền thẳng `MemoryError` (H1) để caller đánh dấu trạng thái checkpoint bất định."""
+    try:
+        if not isinstance(out, dict):
+            return 0
+        ps = out.get("placements")
+        if not isinstance(ps, list) or not ps:
+            return 0
+        sids = set()
+        for p in ps:
+            if isinstance(p, dict) and "set_id" in p:
+                sid = p.get("set_id")
+                if isinstance(sid, (int, str)) and not isinstance(sid, bool):
+                    sids.add(sid)
+        return len(sids)
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return 0
+
+
+def dump(out, path, inp=None, expected_n=None, fallback_out=None, deadline=None, verified_ckpt=None,
+         verified_json=None, verified_json_n=0, verified_ckpt_key=None, _result_info=None):
+    """Ghi JSON (làm tròn 9 chữ số, cấm NaN/Inf), ghi tạm rồi os.replace.
+    Nếu có inp: đọc lại file tạm, kiểm bằng validator strict + đúng số bộ kỳ vọng (`expected_n`);
+    khi có `deadline` (đồng hồ monotonic), kiểm định chạy qua tiến trình cô lập có hạn cứng.
+    Giao thức checkpoint tự phục hồi & xếp hạng theo số bộ (H1): xếp mọi nguồn dự phòng (`verified_ckpt`,
+    `verified_json`, `fallback_out`) giảm dần theo số bộ đã kiểm định, đồng thời báo trạng thái đọc checkpoint
+    ra `_result_info` để CLI không bao giờ xóa checkpoint đĩa nếu đọc thoáng qua bị lỗi hoặc bản xuất thấp hơn."""
     def fmt(x):
         return float(f"{x:.9f}")
 
@@ -773,28 +1294,257 @@ def dump(out, path, inp=None):
             ps.append(q)
         return {"placements": ps}
 
-    tmp = f"{path}.tmp{os.getpid()}"
-    for make in (lambda: rounded(out), lambda: out, lambda: {"placements": []}):
+    def _read_verified_ckpt():
+        """Mở trực tiếp checkpoint đĩa ở chế độ nhị phân (không dùng os.path.exists tránh nuốt lỗi I/O),
+        xác thực HMAC-SHA256 và bắt cả UnicodeDecodeError (H2). Trả `(n_sets, payload_str, had_io_error)`."""
+        if not (verified_ckpt and verified_ckpt_key):
+            return 0, None, False
         try:
-            cand = make()
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(cand, f, allow_nan=False)
-        except (ValueError, TypeError, KeyError) as e:  # NaN/Inf hoặc cấu trúc lạ: thử phương án sau
-            print(f"[dump] không ghi được: {e}", file=sys.stderr)
+            with open(verified_ckpt, "rb") as cf:
+                raw_bytes = cf.read()
+        except FileNotFoundError:
+            return 0, None, False
+        except (OSError, MemoryError) as e:
+            _safe_stderr(f"[dump] lỗi I/O hoặc tài nguyên đọc verified_ckpt: {e}")
+            return 0, None, True
+        try:
+            if b"\n" not in raw_bytes:
+                _safe_stderr("[dump] từ chối verified_ckpt: thiếu chữ ký HMAC")
+                return 0, None, False
+            mac_b, payload_b = raw_bytes.split(b"\n", 1)
+            mac = mac_b.decode("ascii").strip()
+            expected_mac = hmac.new(
+                verified_ckpt_key.encode("utf-8"), payload_b, hashlib.sha256,
+            ).hexdigest()
+            if not hmac.compare_digest(mac, expected_mac):
+                _safe_stderr("[dump] từ chối verified_ckpt: chữ ký HMAC-SHA256 không khớp")
+                return 0, None, False
+            payload = payload_b.decode("utf-8")
+            from validator import load_json_strict
+            parsed_ck = load_json_strict(payload)
+            if isinstance(parsed_ck, dict) and isinstance(parsed_ck.get("placements"), list) and parsed_ck["placements"]:
+                return _count_sets_in_out(parsed_ck), payload, False
+        except (MemoryError, OSError) as e:
+            # Lỗi tài nguyên thoáng qua (M4): đánh dấu indeterminate (had_io_err=True) để cấm xóa checkpoint trên đĩa!
+            _safe_stderr(f"[dump] lỗi tài nguyên giải mã verified_ckpt: {e}")
+            return 0, None, True
+        except (UnicodeDecodeError, ValueError, KeyError, TypeError) as e:
+            _safe_stderr(f"[dump] lỗi giải mã verified_ckpt: {e}")
+        return 0, None, False
+
+    tmp = f"{path}.tmp{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    has_out_items = isinstance(out, dict) and isinstance(out.get("placements"), list) and bool(out["placements"])
+    try:
+        out_nom = _count_sets_in_out(out) if has_out_items else 0
+    except MemoryError:
+        out_nom = 0
+
+    # H3: đọc/xác thực checkpoint đĩa có giới hạn thời gian cứng TRƯỚC hạn `deadline` (bỏ qua nếu đã sát/quá hạn)
+    if verified_ckpt and verified_ckpt_key:
+        ckpt_read_dl = None
+        if deadline is not None:
+            now_ck = time.monotonic()
+            rem_ck = deadline - now_ck
+            if rem_ck > 0.0:
+                ckpt_read_dl = now_ck + min(rem_ck, max(0.04, 0.5 * rem_ck))
+            else:
+                ckpt_read_dl = now_ck - 1.0
+        ok_ck, res_ck, _err_ck = _call_bounded(_read_verified_ckpt, ckpt_read_dl)
+        if ok_ck and res_ck is not None:
+            ckpt_n_disk, ckpt_payload_cached, ckpt_io_err = res_ck
+        else:
+            ckpt_n_disk, ckpt_payload_cached, ckpt_io_err = 0, None, True
+    else:
+        ckpt_n_disk, ckpt_payload_cached, ckpt_io_err = 0, None, False
+    vmem_n = int(verified_json_n or 0) if isinstance(verified_json, str) and verified_json else 0
+    try:
+        fb_n = _count_sets_in_out(fallback_out) if fallback_out is not None else 0
+    except MemoryError:
+        fb_n = 0
+
+    # Xếp hạng THỐNG NHẤT mọi ứng viên KHÔNG RỖNG theo số bộ giảm dần (H1):
+    # - Ứng viên mạnh hơn (kể cả fallback_out khi out rỗng hoặc nhỏ hơn) LUÔN được kiểm trước.
+    # - Bản rỗng `{"placements": []}` LUÔN đứng cuối cùng, chỉ xuất khi mọi ứng viên dương đều hỏng.
+    ranked_nonempty = []
+    if ckpt_n_disk > 0:
+        ranked_nonempty.append((ckpt_n_disk, 5, ("verified_ckpt", None, ckpt_n_disk)))
+    if vmem_n > 0:
+        ranked_nonempty.append((vmem_n, 4, ("verified_mem", None, vmem_n)))
+    if has_out_items:
+        out_exp = expected_n if (expected_n is not None and expected_n > 0) else 1
+        ranked_nonempty.append((out_nom, 3, ("rounded", lambda: rounded(out), out_exp)))
+        ranked_nonempty.append((out_nom, 2, ("raw", lambda: out, out_exp)))
+    if fallback_out is not None and fb_n > 0:
+        ranked_nonempty.append((fb_n, 1, ("fallback", lambda: fallback_out, 1)))
+    ranked_nonempty.sort(key=lambda x: (x[0], x[1]), reverse=True)
+
+    # H3: khi đã sát/quá hạn cứng (`<= 0.10s`), ưu tiên tuyệt đối các payload đã kiểm định sẵn (xuất bản < 1 ms)
+    # và bỏ qua ngay bước làm tròn/tuần tự hóa/ghi đĩa nặng của ứng viên chưa kiểm định TRƯỚC khi gọi `make()`!
+    if deadline is not None and (deadline - time.monotonic()) <= 0.10:
+        ranked_nonempty.sort(key=lambda x: (1 if x[2][0] in ("verified_ckpt", "verified_mem") else 0, x[0], x[1]), reverse=True)
+    candidates = [c for _, _, c in ranked_nonempty]
+    candidates.append(("empty", lambda: {"placements": []}, 0))
+
+    preverified_tags = ("verified_ckpt", "verified_mem")
+    verified_tmp = False
+    published_n = 0
+    published_tmp = None
+    created_tmps = []
+    for idx, (tag, make, exp_n) in enumerate(candidates):
+        tmp_c = f"{tmp}.{idx}"
+        if tag == "verified_ckpt":
+            ckpt_n, payload_s = ckpt_n_disk, ckpt_payload_cached
+            if ckpt_n > 0 and payload_s and (exp_n is None or ckpt_n >= exp_n):
+                # H1: KHÔNG BAO GIỜ bỏ qua payload đã xác thực sẵn trong RAM để rơi xuống `empty` chỉ vì chạm `deadline`;
+                # cấp cửa sổ ghi ngắn có chặn cứng (`>= 0.08s`) để xuất bản nghiệm hợp lệ tốt nhất thay vì phá hủy incumbent!
+                w_dl_ck = max(deadline, time.monotonic() + 0.08) if deadline is not None else None
+                def _write_ckpt_tmp(tc=tmp_c, ps=payload_s):
+                    with open(tc, "w", encoding="utf-8") as mf:
+                        mf.write(ps)
+                    return True
+                ok_w, _, err_w = _call_bounded(_write_ckpt_tmp, w_dl_ck)
+                if ok_w:
+                    created_tmps.append(tmp_c)
+                    verified_tmp = True
+                    published_n = ckpt_n
+                    published_tmp = tmp_c
+                    break
+                if not isinstance(err_w, TimeoutError):
+                    created_tmps.append(tmp_c)
+                _safe_stderr(f"[dump] lỗi/quá hạn ghi payload verified_ckpt: {err_w}")
             continue
-        if inp is None:
-            break
-        from validator import check as vcheck, load_json_strict
-        with open(tmp, encoding="utf-8") as f:
-            if vcheck(inp, load_json_strict(f.read()))["valid"]:
+        if tag == "verified_mem":
+            # H1: giữ nguyên quyền ưu tiên xuất bản `verified_mem` đã kiểm định sẵn trong RAM trước `empty` kể cả sát/quá hạn
+            w_dl_mem = max(deadline, time.monotonic() + 0.08) if deadline is not None else None
+            skip_reparse = (deadline is not None and (deadline - time.monotonic()) <= 0.08)
+            def _write_vmem_tmp(tc=tmp_c, skip_rp=skip_reparse):
+                with open(tc, "w", encoding="utf-8") as mf:
+                    mf.write(verified_json)
+                if not skip_rp:
+                    from validator import load_json_strict
+                    parsed = load_json_strict(verified_json)
+                    if not (isinstance(parsed, dict) and isinstance(parsed.get("placements"), list) and parsed["placements"]):
+                        return 0
+                    return _count_sets_in_out(parsed)
+                return vmem_n
+            ok_m, mn_res, err_m = _call_bounded(_write_vmem_tmp, w_dl_mem)
+            if ok_m and isinstance(mn_res, int) and mn_res > 0 and (exp_n is None or mn_res >= exp_n):
+                created_tmps.append(tmp_c)
+                verified_tmp = True
+                published_n = mn_res
+                published_tmp = tmp_c
                 break
-        print("[dump] bản ghi không hợp lệ sau serialize, thử phương án dự phòng", file=sys.stderr)
-    os.replace(tmp, path)
+            if not isinstance(err_m, TimeoutError):
+                created_tmps.append(tmp_c)
+            _safe_stderr(f"[dump] lỗi/quá hạn ghi verified_json RAM: {err_m}")
+            continue
+        if tag != "empty" and inp is not None and deadline is not None and (deadline - time.monotonic()) <= 0.05:
+            # H3: kiểm tra hạn cứng TRƯỚC khi dựng `rounded(out)` / tuần tự hóa JSON nặng
+            _safe_stderr(f"[dump] sát/quá hạn cứng trước serialize, bỏ qua ({tag}) để kịp xuất bản phương án sẵn có")
+            continue
+        # M4: bọc dựng ứng viên + tuần tự hóa JSON + ghi tệp tạm trong `_call_bounded` để không vượt hạn trên nghiệm lớn/ổ chậm
+        cand_write_dl = (
+            (max(deadline, time.monotonic() + 0.08) if tag == "empty" else (deadline - 0.05))
+            if deadline is not None else None
+        )
+        def _build_and_write(mk=make, tc=tmp_c):
+            c_obj = mk()
+            with open(tc, "w", encoding="utf-8") as f:
+                json.dump(c_obj, f, allow_nan=False)
+            return c_obj
+        ok_bw, cand, err_bw = _call_bounded(_build_and_write, cand_write_dl)
+        if not ok_bw:
+            if not isinstance(err_bw, TimeoutError):
+                created_tmps.append(tmp_c)
+            _safe_stderr(f"[dump] không ghi được ({tag}): {type(err_bw).__name__}: {err_bw}")
+            continue
+        created_tmps.append(tmp_c)
+        if inp is None:
+            # M1: vẫn tôn trọng hợp đồng `exp_n` ngay cả khi không truyền `inp`
+            cand_n = _count_sets_in_out(cand)
+            if exp_n is None or cand_n >= exp_n or tag == "empty":
+                verified_tmp = True
+                published_n = cand_n
+                published_tmp = tmp_c
+                break
+            continue
+        if tag == "empty":
+            if isinstance(cand, dict) and cand == {"placements": []}:
+                verified_tmp = True
+                published_n = 0
+                published_tmp = tmp_c
+                break
+            continue
+        try:
+            # Mọi ứng viên dương chỉ được chấp nhận khi hợp lệ và đạt `>= exp_n` (tối thiểu 1 bộ; với `out` có `expected_n > 0`
+            # phải đạt >= expected_n để không xuất lặng lẽ bản kém hơn nếu không qua fallback).
+            if deadline is not None:
+                rem_left = deadline - time.monotonic()
+                if rem_left <= 0.05:
+                    _safe_stderr(f"[dump] sát hạn cứng, bỏ qua kiểm định ({tag}) để kịp ghi phương án dự phòng")
+                    continue
+                n_rem = max(1, sum(1 for t_, _, _ in candidates[idx:] if t_ not in preverified_tags and t_ != "empty"))
+                cand_dl = min(deadline - 0.05, time.monotonic() + rem_left * (0.55 if n_rem > 1 else 0.90))
+                import sparrow_engine
+                valid, n_strict, verr = sparrow_engine.bounded_vcheck_file(inp, tmp_c, cand_dl)
+                if verr is not None:
+                    _safe_stderr(f"[dump] kiểm định có hạn ({tag}) lỗi/quá hạn: {verr}")
+                    continue
+                if valid and (exp_n is None or n_strict >= exp_n):
+                    verified_tmp = True
+                    published_n = int(n_strict)
+                    published_tmp = tmp_c
+                    break
+            else:
+                from validator import check as vcheck, load_json_strict
+                with open(tmp_c, encoding="utf-8") as f:
+                    rep = vcheck(inp, load_json_strict(f.read()))
+                if rep["valid"] and (exp_n is None or rep["n_strict"] >= exp_n):
+                    verified_tmp = True
+                    published_n = int(rep["n_strict"])
+                    published_tmp = tmp_c
+                    break
+        except Exception as e:
+            _safe_stderr(f"[dump] lỗi kiểm lại file tạm ({tag}): {e}")
+            continue
+        _safe_stderr(f"[dump] bản ghi ({tag}) không hợp lệ hoặc lệch số bộ sau serialize, thử phương án dự phòng")
+
+    if not verified_tmp or published_tmp is None:
+        for tc in created_tmps:
+            try:
+                os.remove(tc)
+            except OSError:
+                pass
+        raise RuntimeError(f"dump thất bại: không có ứng viên hợp lệ để xuất ra {path}")
+    # M4: xuất bản nguyên tử `os.replace` có giới hạn thời gian TRƯỚC khi dọn các file tạm dư để không phí thời gian trước xuất bản
+    rep_dl = max(deadline, time.monotonic() + 0.15) if deadline is not None else None
+    ok_rep, _, err_rep = _call_bounded(lambda: os.replace(published_tmp, path), rep_dl)
+    if not ok_rep:
+        try:
+            os.remove(published_tmp)
+        except OSError:
+            pass
+        raise RuntimeError(f"os.replace thất bại ({published_tmp} -> {path}): {err_rep}")
+    for tc in created_tmps:
+        if tc != published_tmp:
+            if deadline is not None and time.monotonic() >= deadline + 0.05:
+                break
+            try:
+                os.remove(tc)
+            except OSError:
+                pass
+    if _result_info is not None:
+        _result_info["published_n"] = published_n
+        _result_info["ckpt_n_disk"] = ckpt_n_disk
+        _result_info["ckpt_io_err"] = ckpt_io_err
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(encoding="utf-8")
-    sys.stderr.reconfigure(encoding="utf-8")
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
     ap = argparse.ArgumentParser()
     ap.add_argument("input")
     ap.add_argument("output")
@@ -808,11 +1558,52 @@ if __name__ == "__main__":
     from validator import load_json_strict
     with open(a.input, encoding="utf-8") as f:
         inp = load_json_strict(f.read())
+    fallback_box = {}
+    # Tên file & khóa HMAC bí mật duy nhất cho riêng lần chạy (PID + UUID + 256-bit random key, C1/H1/H4)
+    ckpt_path = f"{a.output}.ckpt.{os.getpid()}.{uuid.uuid4().hex[:12]}"
+    ckpt_key = os.urandom(32).hex()
+    published = False
+    dump_info = {}
     try:
-        out = solve(inp, a.time, a.v, a.workers, t_start=T_ENTRY)
-    except Exception as e:  # lỗi bất ngờ: vẫn ghi lời giải hợp lệ (rỗng) thay vì không có file
-        print(f"solve lỗi: {type(e).__name__}: {e}", file=sys.stderr)
-        out = {"placements": []}
-    dump(out, a.output, inp)
+        try:
+            out = solve(
+                inp, a.time, a.v, a.workers, t_start=T_ENTRY,
+                _fallback_box=fallback_box, _ckpt_path=ckpt_path, _ckpt_key=ckpt_key,
+            )
+        except Exception as e:  # lỗi bất ngờ: vẫn ghi lời giải hợp lệ (ckpt HMAC hoặc rỗng) thay vì không có file
+            out = {"placements": []}
+            _safe_stderr(f"solve lỗi: {type(e).__name__}: {e}")
+        try:
+            try:
+                exp_n = _count_sets_in_out(out)
+            except MemoryError:
+                exp_n = 0
+            dump_dl = T_ENTRY + float(a.time) - 0.1
+            dump(
+                out, a.output, inp, expected_n=exp_n, fallback_out=fallback_box.get("out"),
+                deadline=dump_dl, verified_ckpt=ckpt_path,
+                verified_json=fallback_box.get("verified_json"),
+                verified_json_n=fallback_box.get("verified_json_n", 0),
+                verified_ckpt_key=ckpt_key,
+                _result_info=dump_info,
+            )
+            published = True
+        except Exception as e:
+            _safe_stderr(f"dump lỗi: {type(e).__name__}: {e}")
+            _flush_stderr(0.05)
+            sys.exit(1)
+    finally:
+        # Chỉ xóa checkpoint khi xuất bản thành công, không gặp lỗi I/O đọc checkpoint, và bản xuất >= checkpoint (H1)
+        safe_to_delete = (
+            published
+            and not dump_info.get("ckpt_io_err", False)
+            and dump_info.get("published_n", 0) >= dump_info.get("ckpt_n_disk", 0)
+        )
+        if safe_to_delete:
+            try:
+                os.remove(ckpt_path)
+            except OSError:
+                pass
     if a.v:
-        print(f"wall={time.time() - T_ENTRY:.2f}s", file=sys.stderr)
+        _safe_stderr(f"wall={time.monotonic() - T_ENTRY:.2f}s")
+    _flush_stderr(0.05)
