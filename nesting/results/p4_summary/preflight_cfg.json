@@ -1,0 +1,261 @@
+{
+  "A0_free": {
+    "solver_file": "/kaggle/working/nesting/solver.py",
+    "sparrow_engine_file": "/kaggle/working/nesting/sparrow_engine.py",
+    "validator_file": "/kaggle/working/nesting/validator.py",
+    "spyrrow_file": "/usr/local/lib/python3.13/dist-packages/spyrrow/__init__.py",
+    "spyrrow_version": "0.10.0",
+    "effective_cfg_override": {
+      "engine": "sparrow",
+      "geo_hybrid": false,
+      "sp_orient": "free",
+      "sp_sep": 1.005,
+      "sp_wall_reclaim": false,
+      "sp_conc": null,
+      "sp_sym_dedup": false,
+      "sp_slp_rescue": false,
+      "sp_slp_max_s": 1.8,
+      "inc": true,
+      "rr": true
+    },
+    "ladder_calls": [
+      {
+        "pos_args": [
+          "5.499197865999918",
+          "0.5",
+          "2",
+          "1.005",
+          "0",
+          "{}",
+          "'free'"
+        ],
+        "kw_keys": [
+          "ckpt_key",
+          "ckpt_path",
+          "hard_deadline",
+          "join_deadline",
+          "n_floor",
+          "opts",
+          "progress_cb",
+          "rescue_deadline",
+          "t_origin"
+        ],
+        "workers": null,
+        "orient": 2,
+        "sep": 0.5,
+        "opts": "{'wall_reclaim': False, 'conc': None, 'sym_dedup': False, 'slp_rescue': False, 'slp_max_s': 1.8}"
+      }
+    ],
+    "engine_used": "sparrow:c3.1",
+    "n_placed_sets": 44
+  },
+  "A1_mrr4": {
+    "solver_file": "/kaggle/working/nesting/solver.py",
+    "sparrow_engine_file": "/kaggle/working/nesting/sparrow_engine.py",
+    "validator_file": "/kaggle/working/nesting/validator.py",
+    "spyrrow_file": "/usr/local/lib/python3.13/dist-packages/spyrrow/__init__.py",
+    "spyrrow_version": "0.10.0",
+    "effective_cfg_override": {
+      "engine": "sparrow",
+      "geo_hybrid": false,
+      "sp_orient": "mrr4",
+      "sp_sep": 1.005,
+      "sp_wall_reclaim": false,
+      "sp_conc": null,
+      "sp_sym_dedup": false,
+      "sp_slp_rescue": false,
+      "sp_slp_max_s": 1.8,
+      "inc": true,
+      "rr": true
+    },
+    "ladder_calls": [
+      {
+        "pos_args": [
+          "5.499471880000101",
+          "0.5",
+          "2",
+          "1.005",
+          "0",
+          "{}",
+          "'mrr4'"
+        ],
+        "kw_keys": [
+          "ckpt_key",
+          "ckpt_path",
+          "hard_deadline",
+          "join_deadline",
+          "n_floor",
+          "opts",
+          "progress_cb",
+          "rescue_deadline",
+          "t_origin"
+        ],
+        "workers": null,
+        "orient": 2,
+        "sep": 0.5,
+        "opts": "{'wall_reclaim': False, 'conc': None, 'sym_dedup': False, 'slp_rescue': False, 'slp_max_s': 1.8}"
+      }
+    ],
+    "engine_used": "sparrow:c3.1",
+    "n_placed_sets": 45
+  },
+  "A2_wall_conc": {
+    "solver_file": "/kaggle/working/nesting/solver.py",
+    "sparrow_engine_file": "/kaggle/working/nesting/sparrow_engine.py",
+    "validator_file": "/kaggle/working/nesting/validator.py",
+    "spyrrow_file": "/usr/local/lib/python3.13/dist-packages/spyrrow/__init__.py",
+    "spyrrow_version": "0.10.0",
+    "effective_cfg_override": {
+      "engine": "sparrow",
+      "geo_hybrid": false,
+      "sp_orient": "mrr4",
+      "sp_sep": 1.005,
+      "sp_wall_reclaim": true,
+      "sp_conc": [
+        0.01,
+        0.01
+      ],
+      "sp_sym_dedup": false,
+      "sp_slp_rescue": false,
+      "sp_slp_max_s": 1.8,
+      "inc": true,
+      "rr": true
+    },
+    "ladder_calls": [
+      {
+        "pos_args": [
+          "5.4994963499999585",
+          "0.5",
+          "2",
+          "1.005",
+          "0",
+          "{}",
+          "'mrr4'"
+        ],
+        "kw_keys": [
+          "ckpt_key",
+          "ckpt_path",
+          "hard_deadline",
+          "join_deadline",
+          "n_floor",
+          "opts",
+          "progress_cb",
+          "rescue_deadline",
+          "t_origin"
+        ],
+        "workers": null,
+        "orient": 2,
+        "sep": 0.5,
+        "opts": "{'wall_reclaim': True, 'conc': [0.01, 0.01], 'sym_dedup': False, 'slp_rescue': False, 'slp_max_s': 1.8}"
+      }
+    ],
+    "engine_used": "sparrow:c3.1",
+    "n_placed_sets": 44
+  },
+  "A3_no_slp": {
+    "solver_file": "/kaggle/working/nesting/solver.py",
+    "sparrow_engine_file": "/kaggle/working/nesting/sparrow_engine.py",
+    "validator_file": "/kaggle/working/nesting/validator.py",
+    "spyrrow_file": "/usr/local/lib/python3.13/dist-packages/spyrrow/__init__.py",
+    "spyrrow_version": "0.10.0",
+    "effective_cfg_override": {
+      "engine": "sparrow",
+      "geo_hybrid": null,
+      "sp_orient": "mrr4",
+      "sp_sep": 1.005,
+      "sp_wall_reclaim": true,
+      "sp_conc": [
+        0.01,
+        0.01
+      ],
+      "sp_sym_dedup": true,
+      "sp_slp_rescue": false,
+      "sp_slp_max_s": 1.8,
+      "inc": true,
+      "rr": true
+    },
+    "ladder_calls": [
+      {
+        "pos_args": [
+          "5.499516373999995",
+          "0.5",
+          "2",
+          "1.005",
+          "0",
+          "{}",
+          "'mrr4'"
+        ],
+        "kw_keys": [
+          "ckpt_key",
+          "ckpt_path",
+          "hard_deadline",
+          "join_deadline",
+          "n_floor",
+          "opts",
+          "progress_cb",
+          "rescue_deadline",
+          "t_origin"
+        ],
+        "workers": null,
+        "orient": 2,
+        "sep": 0.5,
+        "opts": "{'wall_reclaim': True, 'conc': [0.01, 0.01], 'sym_dedup': True, 'slp_rescue': False, 'slp_max_s': 1.8}"
+      }
+    ],
+    "engine_used": "sparrow:c3.1",
+    "n_placed_sets": 46
+  },
+  "A4_head": {
+    "solver_file": "/kaggle/working/nesting/solver.py",
+    "sparrow_engine_file": "/kaggle/working/nesting/sparrow_engine.py",
+    "validator_file": "/kaggle/working/nesting/validator.py",
+    "spyrrow_file": "/usr/local/lib/python3.13/dist-packages/spyrrow/__init__.py",
+    "spyrrow_version": "0.10.0",
+    "effective_cfg_override": {
+      "engine": "sparrow",
+      "geo_hybrid": null,
+      "sp_orient": "mrr4",
+      "sp_sep": 1.005,
+      "sp_wall_reclaim": true,
+      "sp_conc": [
+        0.01,
+        0.01
+      ],
+      "sp_sym_dedup": true,
+      "sp_slp_rescue": true,
+      "sp_slp_max_s": 1.8,
+      "inc": true,
+      "rr": true
+    },
+    "ladder_calls": [
+      {
+        "pos_args": [
+          "5.499495499000091",
+          "0.5",
+          "2",
+          "1.005",
+          "0",
+          "{}",
+          "'mrr4'"
+        ],
+        "kw_keys": [
+          "ckpt_key",
+          "ckpt_path",
+          "hard_deadline",
+          "join_deadline",
+          "n_floor",
+          "opts",
+          "progress_cb",
+          "rescue_deadline",
+          "t_origin"
+        ],
+        "workers": null,
+        "orient": 2,
+        "sep": 0.5,
+        "opts": "{'wall_reclaim': True, 'conc': [0.01, 0.01], 'sym_dedup': True, 'slp_rescue': True, 'slp_max_s': 1.8}"
+      }
+    ],
+    "engine_used": "sparrow:c3.1",
+    "n_placed_sets": 46
+  }
+}

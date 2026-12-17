@@ -1,6 +1,6 @@
 # 07 — HANDOFF ĐẦY ĐỦ CHO AGENT TIẾP THEO (đọc file này trước tiên)
 
-> **Cập nhật lần cuối:** 17/12/2026 ~01:00 (GMT+7) · nhánh `dev/p0` (commit `927d572`) · **Đã chốt bản mặc định `C3.1` sau `E25` `holdout2`**
+> **Cập nhật lần cuối:** 17/12/2026 ~15:10 (GMT+7) · nhánh `dev/p0` (commit đóng băng benchmark `f2c0b93`) · **Đã hoàn tất cả 4 Trụ cột (`04fa744` → `7fb4b47` → `1ef0340` → `f2c0b93`)**
 > File này tự đủ ngữ cảnh. Các file khác: `05_DECISION_LOG.md` (nhật ký thí nghiệm chi tiết, nguồn sự thật về số liệu),
 > `06_HANDOFF_AND_STATUS.md` (tóm tắt ngắn), `02_RESEARCH_MATRIX.md` (nguồn paper R1–R10), `03_EXPERIMENT_PROTOCOL.md`.
 > Quy ước: agent nào làm tiếp thì **cập nhật mục 0, 6, 7, 8** của file này sau mỗi mốc (kết quả mới, job mới, quyết định mới).
@@ -12,20 +12,26 @@
 - **Bài toán:** xếp tối đa số **bộ rập hoàn chỉnh** lên tấm vải L×W = 6000×1500 mm, khe cắt ≥ 1 mm, xoay tự do (không lật),
   ≤ 120 s/bộ test. Điểm WA = L·W − n·A_set (nhỏ hơn tốt hơn; WA bằng nhau ⇒ chạy nhanh hơn thắng). Dùng điểm **strict**
   (1 lỗi bất kỳ ⇒ n = 0).
-- **Bản mặc định đã chốt & xác nhận (`C3.1`, commit `927d572`, 17/12):** nền `C2` gia cố (`mrr4`, `sep=1.005`, `wall_reclaim=True`, `conc=[0.01,0.01]`, `n_container_samples=50`) + **khử đối xứng quay chính xác `Fraction` + KMP $O(k)$ (`sp_sym_dedup=True`)** + **nén hậu xử lý `Trans-SLP/HiGHS` `float64` (`slp_rescue.py`, `sp_slp_max_s=1.8`)** + cứng hóa vòng đời/IPC/HMAC (`C2.1`) + fast-prep an toàn `_is_fast_prep_safe` & khởi động song song `_BoundedValidator` + fallback tức thì (`< 1 ms`) sang **`C1`**.
+- **Bản mặc định đã chốt & xác nhận (`C3.1 + P2/P3/P4`, commit đóng băng `f2c0b93`, 17/12):** nền `C2` gia cố (`mrr4`, `sep=1.005`, `wall_reclaim=True`, `conc=[0.01,0.01]`, `n_container_samples=50`) + `sym_dedup` (`Fraction` + KMP $O(k)$) + `Trans-SLP/HiGHS` (`slp_rescue.py`, `1,8 s`) + bộ giải lai hình học thuần túy (`geometric_solver.py`, `geo_hybrid=None`) + cứng hóa vòng đời/IPC/HMAC (`C2.1`) + `validator.py` 2 chế độ + `interfaces.py` + fallback `< 1 ms` sang `C1` + Web Demo offline 4 màn hình (`nesting/web/`).
+- **Trụ cột 4 — Kết quả xác nhận độc lập & ablation cùng lõi `sparrow` (commit `f2c0b93`, 18/18 kernel Kaggle CPU `COMPLETE` = `1` preflight + `1` OOD83 + `8` Exp A + `8` Exp B; 600/600 output tái kiểm định cục bộ `competition_strict` `0` sai lệch, tóm tắt JSON tại `nesting/results/p4_summary/`):**
+  - **Exp B (`holdout4`, 150 ca MỚI CHƯA DÙNG, 115 cụm, 100 s, `A0_free` vs `HEAD`):** `300/300` `valid_pos`, `0` TO (`wall_max = 99,50 s`), **`2.629 → 2.717 (+88 bộ)`**, **`83W/0L/67T`** (`p = 2,068×10⁻²⁵`), **`WA: 305,36 → 273,19 m²` (`−32,17 m² / −10,54%`)**, CI 95% cluster bootstrap **`[+22,58, +46,13] m²`**, `util: 77,38% → 79,76%` (`69,62–85,86%`). `novel` (109 ca, 94 cụm): `+58 bộ, 56W/0L/53T, −21,41 m²`; `prior_overlap` (41 ca, 24 cụm): `+30 bộ, 27W/0L/14T, −10,76 m²` (`94 + 24 = 118 ≠ 115` do `3` cụm hỗn hợp `c001`, `c048`, `c068`).
+  - **Exp A (`ablation60`, 60 ca mới, 5 arm × 60 = 300 lượt @ 100 s, cân bằng 12/12 vị trí):** `A0_free` `1.049` → `A1_mrr4` **`1.087` (`+38`, `35W/0L/25T`, `−14,13 m²`)** → `A2_wall_conc` `1.087` (`2W/2L/56T`) → `A3_no_slp` `1.088` (`3W/2L/55T`) → `A4_head` **`1.089` (`+40` vs `A0`, `37W/0L/23T`, `−14,96 m²`; `0/5` lượt thử SLP cứu trên `ablation60`, `+1` vs `A3` là nhiễu ngẫu nhiên)**.
+  - **OOD 83 ca (9 họ @ 30 s):** **`83/83` hợp lệ strict, `0` TO (`wall_max = 28,92 s`), `0` dưới ngưỡng** (`geometric_solver` thắng `21/83`).
+  - **Độ nhạy worker `2/4/8` (cục bộ Windows 4C/8T 7,7 GB RAM, `legacy20`, 60 lượt @ 100 s):** `60/60` hợp lệ, `0` TO (`wall_max = 101,67 s`; `9/60` vượt `100 s` mềm, `0/60` vượt `120 s` cứng); `w=4` cao nhất **`373` bộ (`77,68%`, `296,8 MB`)** vs `w=8` `371` (`77,41%`, `250,9 MB`) vs `w=2` `358` (`73,24%`, 1 ca `set_000850` bị Windows RAM thấp `spawn_start_timeout` → fail-closed `n=0`, `0/600` trên Kaggle Linux).
+  - **`finals_reserve`:** giữ nguyên **`138` tệp** chưa từng dùng cho Vòng Chung kết 24h.
+  - **Kiểm định & kiểm toán:** **`184 passed, 1 skipped` (`test_legacy_solutions_still_valid` do không đóng gói 20 tệp B0 cũ), `16 slow deselected`, `0 failed`** Linux Kaggle (`pytest -m "not slow" --ignore=tests/test_pillar3_web.py`) + **`11/11 passed`** (`test_pillar3_web.py` cục bộ); 16 vòng kiểm toán độc lập đạt `0 CRITICAL / 0 HIGH` (tính đến cuối Trụ cột 3) + kiểm toán chốt Trụ cột 4.
 - **Kết quả đánh giá hồi quy ghép cặp `E25` trên 152 ca `holdout2` (`holdout2` đã từng dùng ở E20; Kaggle Xeon 4 vCPU @ 100 s AB/BA, frozen `C2` `b0b4f4a` vs frozen `C3.1` `927d572`):**
   - **`C2 → C3.1`:** `n_strict` **2.900 → 2.904 (+4 bộ)** (`9W/5L/138T`, sign **`p = 0,424`** — hướng dương nhưng chưa đủ ý nghĩa thống kê độc lập; thống kê phụ đối đầu từng ca `WA+time`: `133W/19L`), `WA_strict` **275,51M → 274,29M mm² (−1,22M mm², −0,442%)**, hiệu suất TB **79,86% → 79,95%** (max **87,81%**), **152/152 hợp lệ strict** (đã tái xác minh độc lập cục bộ), **0 timeout**, wall med **97,86 s** (max `99,39 s`), RSS đỉnh `473,5 MB`. *(Lưu ý: `E20` và `E25` là hai lần chạy độc lập của `C2`.)*
-  - Mọi thành phần đều dương trên `E25`: `C3.1_core` `+1` bộ, `sym_dedup` (98 ca đối xứng) `6W/4L (+2)`, 54 ca bất đối xứng `3W/1L (+2)`, `slp_rescue` **`+3` bộ / `0` thua** (lũy kế **602 lượt chạy Kaggle 100 s** — 5 nhánh trên 60 ca `dev3` ở `E23a–d` + 150 ca `holdout3` ở `E24` + 152 ca `holdout2` ở `E25`: **`+16` bộ / `0` thua**, `602/602` hợp lệ strict, `0` timeout).
+  - Mọi thành phần đều dương trên `E25`: `C3.1_core` `+1` bộ, `sym_dedup` (98 ca đối xứng) `6W/4L (+2)`, 54 ca bất đối xứng `3W/1L (+2)`, `slp_rescue` **`+3` bộ / `0` thua** (lũy kế *tính đến E25* là `+16` / `602` lượt; cộng thêm Trụ cột 4 là **`+20` / `812` lượt Kaggle 100 s**).
   - Lưu ý trung thực về `E24` (`holdout3`, 150 ca): bản `C3` đầu (`4b161d5`, có `n_cont=30` và thiệt `−1,64 s` hạ tầng) chỉ hòa `2.827 → 2.827` (`9W/9L`, trong đó `slp_rescue` cứu `+6` bộ và `sym_dedup` `+4` bộ trên 99 ca đối xứng, nhưng `n_cont=30` + `−1,64 s` làm lõi lỗ `−6` bộ) ⇒ đã bác hoàn toàn `n_cont=30` và thu hồi trọn `1,6 s` ở `C3.1`.
-- **Kiểm định & kiểm toán:** **`176/176` `pytest -m "not slow"` PASS** (`89,94 s`); đạt **`0 CRITICAL / 0 HIGH`** qua 6 vòng kiểm toán đối kháng không ngữ cảnh (4 vòng `slp_rescue`, 2 vòng `C3.1`).
 - **Kết quả nền trước đó (`E20`, `holdout2` 152 ca):** `C1 → C2` tăng **2.661 → 2.900 (+239 bộ, 143W/0L/9T, `p < 1e-40`, WA −25,30%)**.
-- **Rollback:** `C2.1`: `--override '{"sp_sym_dedup": false, "sp_slp_rescue": false}'`; `C1`: `--override '{"engine": "raster"}'`; `B0-fixed`: `--override '{"engine": "raster", "inc": false, "rr": false}'`.
+- **Rollback:** `C2.1`: `--override '{"sp_sym_dedup": false, "sp_slp_rescue": false, "geo_hybrid": false}'`; `C1`: `--override '{"engine": "raster"}'`; `B0-fixed`: `--override '{"engine": "raster", "inc": false, "rr": false}'`.
 - **Hạn:** nộp vòng loại **20/12/2026 23:59**. Mã được tag lúc hết giờ là bản chấm.
 
 ## 1. Vị trí, môi trường, quy tắc bắt buộc
 
 - Thư mục gốc: `J:\vi\AI_Competition\IT Hackathon\`
-  - `repo/` — git cục bộ, nhánh `dev/p0`; tag `B0` (gốc), `C1` (`inc+rr`), `C2` (`b0b4f4a`); đã push nhánh phụ `feat/c31-sparrow-slp` lên GitHub qua `Vie-is-mee` (không đụng `main`). Commit **không** ghi tên Claude / Co-Authored-By.
+  - `repo/` — git cục bộ, nhánh `dev/p0`; tag `B0` (gốc), `C1` (`inc+rr`), `C2` (`b0b4f4a`); nhánh phụ cũ `feat/c31-sparrow-slp` ở `e5d9e06` (trước Trụ cột 1); nhánh phụ ứng viên nộp vòng loại **`feat/pillars-1-to-4`** push lên GitHub qua `Vie-is-mee` (không đụng `main`). Commit **không** ghi tên Claude / Co-Authored-By.
   - `repo/nesting/` — toàn bộ mã solver; `repo/data/ITHackathon/train/set_000000..000999.json` — dữ liệu train (1000 file).
   - `wt_b0/` — worktree ở tag B0. `CLAUDE_CODE_MASTER_PROMPT_IT_HACKATHON_2026.md` — chỉ thị điều hành (stage gate).
   - `02 - Đề thi ...docx`, `03 - Thể lệ ...docx` — đề + thể lệ gốc.
@@ -47,16 +53,15 @@
 ## 2. Kaggle (chạy benchmark CPU)
 
 - Credentials: `J:/.kaggle/account_*` (KHÔNG phải I:).
-  - Đang dùng cho dự án này: `account_khiem` = **khiemvn**, `account_triet_2` = **nguyenminhtric**.
-  - **CẤM** `account_vi` = barakuga.
+  - Đang dùng cho dự án này (4 tài khoản): `account_khiem` = **khiemvn**, `account_triet_2` = **nguyenminhtric**, `account_ky` = **nguyenky2k6**, `account_manh_1` = **namle90** (cả 4 đều đã có đủ `nest-train-data` và `nest-wheels`).
+  - **CẤM** tài khoản cá nhân `account_vi`.
   - nguyenminhtric có dataset / notebook riêng của user: không đụng cái cũ, chỉ tạo mới (private).
   - Trên khiemvn và nguyenminhtric có kernel CS331 (`cs331-v2-*`) của phiên khác: **không đụng**. Lúc 00:00 15/12, e168 và
     e169 trên khiemvn đã QUEUED hơn 2 giờ; phiên CS331 tự lo.
 - Dataset private:
   - `khiemvn/nest-train-data`, `nguyenminhtric/nest-train-data` (dữ liệu train);
   - `khiemvn/nest-wheels` (4 wheel spyrrow).
-  - Dataset wheels **chỉ có trên khiemvn**; muốn chạy sparrow trên tài khoản khác phải tạo dataset wheel ở đó
-    (upload từ máy nhà: `cd I:/pylibs/wheels && kaggle datasets create -p .`; sửa id trong `dataset-metadata.json`).
+  - Cả 4 tài khoản trên đều đã có đủ dataset private `nest-train-data` và `nest-wheels` (4 wheel `spyrrow`).
 - Dựng notebook:
   ```bash
   cd repo/nesting
@@ -87,7 +92,7 @@
 
 | File | Vai trò |
 |---|---|
-| `solver.py` | CLI `python solver.py in.json out.json --time 100 [-v] [--workers N] [--override JSON]`. `DEFAULT_CFG` là **`C3.1`** (`engine="sparrow", sp_orient="mrr4", sp_sep=1.005, sp_wall_reclaim=True, sp_conc=[0.01,0.01], sp_sym_dedup=True, sp_slp_rescue=True, sp_slp_max_s=1.8, inc=True, rr=True`). Nếu thiếu `spyrrow` hoặc gặp ca vượt trần ⇒ rơi tức thì `< 1 ms` về đường dự phòng thuần Python `C1` (`inc + rr`). `dump` ghi JSON nguyên tử + kiểm lại strict + khôi phục checkpoint HMAC-SHA256. |
+| `solver.py` | CLI `python solver.py in.json out.json --time 100 [-v] [--workers N] [--override JSON]`. `DEFAULT_CFG` là **`C3.1 + P2`** (`engine="sparrow", geo_hybrid=None, sp_orient="mrr4", sp_sep=1.005, sp_wall_reclaim=True, sp_conc=[0.01,0.01], sp_sym_dedup=True, sp_slp_rescue=True, sp_slp_max_s=1.8, inc=True, rr=True`). Nếu thiếu `spyrrow` hoặc gặp ca vượt trần ⇒ rơi tức thì `< 1 ms` về đường dự phòng thuần Python `C1` (`inc + rr`). `dump` ghi JSON nguyên tử + kiểm lại strict + khôi phục checkpoint HMAC-SHA256. |
 | `sparrow_engine.py` | Engine `C3.1`: quy đổi knapsack→strip, leo thang có khung, `wall_reclaim`, `mrr4` + `sym_dedup` (`Fraction` + KMP $O(k)$) + mở góc chéo, đồng hồ `monotonic`, IPC `Pipe` không chặn, `_BoundedValidator` khởi động song song & `_is_fast_prep_safe`, gọi tầng cứu `slp_rescue` trong cửa sổ dự phòng. |
 | `slp_rescue.py` | Nén hậu xử lý `Trans-SLP / HiGHS` `float64` (LP thưa + `STRtree` thuần hộp bao theo lô + backtrack chọn lọc theo nút vi phạm + xác minh strict) cứu đơn điệu các ca sát biên. |
 | `compact.py` | `Layout`, `improve` / `improve_layout` (nén vector + nhồi bộ), dùng cho đường dự phòng `C1` / `B0-fixed`. |
@@ -96,9 +101,9 @@
 | `benchmarks/run_bench.py` | Chạy solver trên danh sách ca, ghi `results/runs/<id>/records.jsonl` (n_strict, WA, wall, RSS, valid). `--hard-timeout`. |
 | `benchmarks/ab_interleave.py` | A/B ghép cặp từng ca, đảo AB/BA xen kẽ; hỗ trợ `--override-a/b` và `--solver-dir-a/b`. |
 | `benchmarks/compare_runs.py` | Tổng n / WA, thắng / thua, sign test, wall max, timeout. |
-| `benchmarks/splits.json` | `legacy20`, `dev` (60), `holdout` (150 — đã dùng E13), `dev2` (60), `holdout2` (152 — đã dùng E20 & hồi quy E25), `dev3` (60 — E22/E23), `holdout3` (150 — đã dùng E24). |
+| `benchmarks/splits.json` | `legacy20` (20), `dev` (60), `holdout` (150 — E13), `dev2` (60), `holdout2` (152 — E20 & hồi quy E25), `dev3` (60 — E22/E23), `holdout3` (150 — E24), `ablation60` (60 — Exp A), `holdout4` (150 — Exp B), `finals_reserve` (**138** — giữ sạch cho Chung kết). Kèm `splits_p4_meta.json`, `p4_harness.py`, `analyze_p4.py`, `gen_ood_suite.py` (83 ca OOD). |
 | `experiments/` | Prototype: `omp_proto.py` (E04), `nfp_blf.py` (E06), `inc_compact.py` (E07–E11), `sparrow_proto.py`, `sparrow_ladder.py`, `sparrow_params.py` (E16), `e21_fixed_n_replay.py` (E21/E22). |
-| `tests/` | Bộ kiểm thử pytest (**176** test nhanh `-m "not slow"`, **192** tổng cộng gồm `test_solver_p0.py`, `test_validator.py`, `test_raster_safety.py`, `test_sparrow_hardening.py`, `test_c21_lifecycle.py`, `test_slp_rescue.py`). |
+| `tests/` | Bộ kiểm thử pytest: `184 passed, 1 skipped` (`test_legacy_solutions_still_valid`), `16 slow deselected` (`-m "not slow" --ignore=tests/test_pillar3_web.py` trên Linux Kaggle) + `11/11 passed` (`test_pillar3_web.py` cục bộ), gồm `test_solver_p0.py`, `test_validator.py`, `test_raster_safety.py`, `test_sparrow_hardening.py`, `test_c21_lifecycle.py`, `test_slp_rescue.py`, `test_pillar2_ood.py`, `test_pillar3_web.py`. |
 
 Dữ liệu train (đo 15/12):
 - UB = ⌊LW / A_set⌋ từ 6 đến 44 (trung vị 21);
@@ -134,6 +139,10 @@ Dữ liệu train (đo 15/12):
 | **E23a–d** | `dev3` (60 ca) @ 100 s AB/BA + tích hợp `slp_rescue` (4 vòng audit) | `C3c` `1.111 → 1.115` (+4, 6W/2L); bác `ps=0.0005` & `conc=None`; `slp_rescue` cứu `+7` bộ / `0` thua | freeze `C3` thử `holdout3` |
 | **E24** | `holdout3` (150 ca unseen) @ 100 s: frozen `C2` vs `C3` (`4b161d5`) | `2.827 → 2.827` (`9W/9L`, `slp_rescue` `+6`, `sym_dedup` `+4` trên 99 ca đối xứng; `n_cont=30` + `−1,64 s` gây lõi `−6`) | **BÁC `n_cont=30`**, sửa thành `C3.1` |
 | **E25** | **`holdout2` (152 ca, đánh giá hồi quy ghép cặp) @ 100 s: frozen `C2` (`b0b4f4a`) vs `C3.1` (`927d572`)** | **`2.900 → 2.904 (+4; 9W/5L, p=0,424)`**, WA −1,22M (−0,442%), util **79,95%** (max 87,81%), 152/152 hợp lệ, `slp_rescue` `+3/0` | **giữ `C3.1` làm mốc an toàn** |
+| **P1–P3** | Tuân thủ/SBOM/Word v2 (`04fa744`), `validator` 2 chế độ + `geometric_solver` + OOD 83 (`7fb4b47`), Web Demo offline 4 tab (`1ef0340`) | 10 vòng audit thêm (`0C/0H`), 2 vòng Chrome QA, `11/11` web test PASS | **chốt nền Trụ cột 1–3** |
+| **P4 (Exp A)** | `ablation60` (60 ca mới, 5 arm × 60 = 300 lượt @ 100 s, `f2c0b93`) | `A0_free` `1.049` → `A1_mrr4` `1.087` (`+38, 35W/0L`) → `A2` `1.087` → `A3` `1.088` → `A4_head` `1.089` (`+40, 37W/0L, ΔWA −14,96 m²`; `0/5` SLP cứu) | **chứng minh đóng góp `MRR4` trên cùng lõi** |
+| **P4 (Exp B)** | **`holdout4` (150 ca MỚI, 115 cụm @ 100 s, `A0_free` vs `HEAD` `f2c0b93`)** | **`2.629 → 2.717 (+88; 83W/0L/67T, p=2,07e-25)`**, `ΔWA −32,17 m² (−10,54%)`, CI 95% `[+22,58, +46,13] m²`, `300/300` hợp lệ (`600/600` tái kiểm cục bộ), SLP `+4/18` | **xác nhận mù 1 lượt thành công** |
+| **P4 (OOD83 + C3)** | `OOD83` @ 30 s Kaggle 4 vCPU + `workers3` `2/4/8` cục bộ `legacy20` (60 lượt @ 100 s) | `OOD83`: **`83/83` hợp lệ, `0` TO, `0` dưới ngưỡng** (`geo` thắng `21/83`); `workers3`: `60/60` hợp lệ (`w4=373` > `w8=371` > `w2=358`) | **chốt Trụ cột 4** |
 
 Bài học rút ra:
 1. Đo chẩn đoán trước khi tinh chỉnh. Chẩn đoán "1–2 lượt greedy" mới cho thấy tinh chỉnh tham số là đường cụt.
@@ -176,13 +185,15 @@ Biến thể trong `sparrow_params.py`:
 | E22–E23d | 4 tài khoản (`khiemvn`, `nguyenminhtric`, `nguyenky2k6`, `namle90`) | Sàng lọc `DEV3_FRONTIER12` + 4 lượt đủ 60 ca `dev3` @ 100 s AB/BA | 16/12 | **XONG, đã ghi log (`05_DECISION_LOG.md`)** | `I:\tmp\kaggle_e22_out`, `kaggle_e23*_out` |
 | E24 | 4 tài khoản (8 × 18–19 ca) | **HOLDOUT3 (150 ca unseen)** @ 100 s AB/BA: frozen `C2` vs `C3` (`4b161d5`) | 16/12 | **XONG (9W/9L → bác `n_cont=30` & vá `−1,64 s` thành `C3.1`)** | `I:\tmp\kaggle_e24_out` |
 | E25 | 4 tài khoản (`nest-e25-holdout2-p1..p8`, 8 × 19 ca) | **HOLDOUT2 (152 ca, đánh giá hồi quy ghép cặp)** @ 100 s AB/BA: frozen `C2` (`b0b4f4a`) vs frozen `C3.1` (`927d572`) | 16/12 23:46 | **XONG, 8/8 COMPLETE, audit 152/152 (+4 bộ, p=0,424, WA −0,442%)** | `I:\tmp\kaggle_e25_out` |
+| P4 (18 kernel Kaggle) | 4 tài khoản (`preflight-test`, `ood83-t30`, `expa-p1..p8`, `expb-p1..p8`) | Preflight + `OOD83` @ 30 s + `Exp A` (`ablation60`, 5 arm) + `Exp B` (`holdout4`, 150 ca) | 17/12 13:36–13:47 | **XONG, 18/18 COMPLETE, tái kiểm cục bộ 600/600 (`0` sai lệch)** | `I:\tmp\kaggle_p4_out`, `results/p4_summary/` |
+| P4 (Exp C3 cục bộ) | Windows i5-1135G7 4C/8T | `workers3` `2/4/8` xen kẽ trên `legacy20` (60 lượt @ 100 s) | 17/12 13:49 | **XONG, 60/60 hợp lệ (`w4=373`, `w8=371`, `w2=358`)** | `I:\tmp\p4_workers_local`, `results/p4_summary/workers_local_report.json` |
 
 ## 7. Việc tiếp theo (trước hạn 20/12/2026 23:59)
 
-1. **Đã hoàn thành về mặt kỹ thuật nền (`C3.1`, `927d572`):**
-   - Đã chốt `DEFAULT_CFG` sang `C3.1` (bỏ `n_cont=30`, giữ `sym_dedup` + `slp_rescue` + `C2.1` hardening + cân bằng giờ `spyrrow`), vượt 6 vòng kiểm toán độc lập (`0 CRITICAL / 0 HIGH`), `176/176` `pytest -m "not slow"` PASS, đánh giá hồi quy ghép cặp trên 152 ca `holdout2` (`E25`: `+4` bộ, `p = 0,424`, `WA −0,442%`), tách `requirements-base.txt` + `THIRD_PARTY_NOTICES.md` + `scripts/smoke_check.py`, và push nhánh phụ `feat/c31-sparrow-slp` lên GitHub qua `Vie-is-mee` (không đụng `main`).
+1. **Đã hoàn thành cả 4 Trụ cột (`04fa744` → `7fb4b47` → `1ef0340` → `f2c0b93` + commit docs Trụ cột 4):**
+   - Đã chốt `DEFAULT_CFG` sang `C3.1 + P2`, vượt 16 vòng kiểm toán độc lập (`0C/0H` tính đến cuối Trụ cột 3) + kiểm toán chốt Trụ cột 4, kiểm thử `184 passed, 1 skipped, 16 slow deselected` trên Linux Kaggle + `11/11` `test_pillar3_web.py` cục bộ, `Exp A/B` (`600/600` tái kiểm cục bộ), `OOD83` (`83/83`), `workers3` (`60/60`), cập nhật đủ tài liệu & xuất lại bản sao `Hồ sơ đăng ký IT Hackathon 2026 - Nhóm Tấc_v2.docx`, và push nhánh phụ **`feat/pillars-1-to-4`** lên GitHub qua `Vie-is-mee` (không đụng `main`; nhánh cũ `feat/c31-sparrow-slp` dừng ở `e5d9e06`).
 2. **Việc của đội (không tự làm):**
-   - Review và merge nhánh phụ `feat/c31-sparrow-slp` vào `main` trước khi gắn tag nộp vòng loại `20/12/2026 23:59`.
+   - Review và merge nhánh phụ **`feat/pillars-1-to-4`** vào `main` trước khi gắn tag nộp vòng loại `20/12/2026 23:59`.
    - Điền lại `AI_DISCLOSURE.md` theo mẫu chính thức BTC và tự rà lại từng file nguồn.
    - Chép số liệu thật từ `docs/thuyet-minh.md` vào hồ sơ đăng ký.
    - Hỏi BTC các câu hỏi mở ở `00 §3` (strict vs raw, cách đo thời gian, checker chính thức, môi trường chấm có cài được wheel `spyrrow==0.10.0` không — nếu không, solver tự fallback `< 1 ms` sang `C1`).
@@ -196,5 +207,5 @@ Biến thể trong `sparrow_params.py`:
 - **sparrow không tất định theo máy** (dừng theo thời gian). Seed cố định chỉ tất định khi dùng `max_evaluations`.
 - `min_items_separation = 1.005` kèm `wall_reclaim = True` và `conc = [0.01, 0.01]` trong mặc định `C3.1`. Mọi lời giải đều qua `validator.check()` strict trước khi nhận.
 - **Thời gian:** ladder dùng hết ngân sách (`sp_hard = 97,45 s`, `slp_rescue` tối đa tới `99,35 s` với `--time 100`). Giới hạn cứng của đề là 120 s.
-- **Tất cả `holdout`, `holdout2` (E20 & E25) và `holdout3` (E24) đều đã từng sử dụng.** Mọi xác nhận độc lập mới phải lấy từ phần file còn hoàn toàn sạch trong 1.000 file train (sau khi trừ hợp mọi split đã dùng).
+- **Các split đã dùng:** `legacy20`, `dev`, `holdout` (E13), `dev2`, `holdout2` (E20 & E25), `dev3` (E22/E23), `holdout3` (E24), `ablation60` (Exp A), `holdout4` (Exp B) = **862** tệp. Chỉ còn đúng **`138` tệp `finals_reserve`** chưa từng sử dụng — **bắt buộc giữ sạch cho Vòng Chung kết 24h**.
 - Không chạy 2 benchmark đo thời gian song song trên laptop (chỉ 4 lõi thật).

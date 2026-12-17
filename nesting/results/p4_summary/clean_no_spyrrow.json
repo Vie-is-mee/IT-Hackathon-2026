@@ -1,0 +1,20 @@
+{
+  "smoke_rc": 0,
+  "solver_rc": 0,
+  "score": {
+    "valid": true,
+    "n_raw": 10,
+    "n_strict": 10,
+    "WA_raw": 6490716.891315002,
+    "WA_strict": 6490716.891315002,
+    "utilization_strict": 0.27880923429833304,
+    "set_area": 250928.31086849977,
+    "errors": [],
+    "bad_sets": [],
+    "upper_bound": 35,
+    "n": 10,
+    "WA": 6490716.891315002,
+    "utilization": 0.27880923429833304,
+    "validate_s": 0.056219693000002735
+  }
+}
