@@ -3,8 +3,8 @@
 
   const SVG_NS = "http://www.w3.org/2000/svg";
   const PALETTE = [
-    "#0f766e", "#2563eb", "#d97706", "#db2777", "#7c3aed", "#0891b2",
-    "#65a30d", "#ea580c", "#0d9488", "#4f46e5", "#ca8a04", "#e11d48",
+    "#0f766e", "#1d5f8a", "#c26d1f", "#b83b5e", "#2b8a9e", "#5b8220",
+    "#c9512b", "#2a7b6f", "#3a6ea5", "#a97c17", "#a83842", "#477865",
   ];
   const MAX_LOG_ITEMS = 150;
   const CANVAS_PLACE_THRESH = 3000;
@@ -52,7 +52,9 @@
       return PALETTE[idx % PALETTE.length];
     }
     const s = Number.isFinite(Number(setId)) ? Math.abs(Math.trunc(Number(setId))) : 0;
-    return `hsl(${(s * 137.508) % 360}, 58%, 46%)`;
+    const raw = ((s % 290000) * 137.508) % 290;
+    const hue = Number.isFinite(raw) ? (raw < 248 ? raw : raw + 70) : 0;
+    return `hsl(${hue.toFixed(1)}, 48%, 48%)`;
   }
   function formatUb(ub) {
     if (typeof ub === "string") return ub.length > 12 ? `${ub.slice(0, 6)}... (${ub.length} chữ số)` : ub;
@@ -156,6 +158,7 @@
       this.setIndex = new Map(); // str(set_id) -> Element[]
       this.highlighted = [];
       this.lastDrawArgs = null;
+      this.isFitted = true;
       this._bindEvents();
     }
 
@@ -174,18 +177,23 @@
         const nw = Math.max(2, Math.min(this.L * 8, this.vb[2] * k));
         const ratio = nw / this.vb[2];
         const nh = this.vb[3] * ratio;
+        this.isFitted = false;
         this.setViewBox([px - (px - this.vb[0]) * ratio, py - (py - this.vb[1]) * ratio, nw, nh], true);
       }, { passive: false });
 
       this.wrap.addEventListener("pointerdown", (e) => {
         if (!this.vb || e.target.closest(".viewer-toolbar")) return;
-        this.drag = { x: e.clientX, y: e.clientY, vb: [...this.vb] };
+        this.drag = { x: e.clientX, y: e.clientY, vb: [...this.vb], moved: false };
         this.wrap.classList.add("drag");
         try { this.wrap.setPointerCapture(e.pointerId); } catch {}
       });
 
       this.wrap.addEventListener("pointermove", (e) => {
         if (this.drag && this.vb) {
+          if (!this.drag.moved) {
+            if (Math.hypot(e.clientX - this.drag.x, e.clientY - this.drag.y) <= 2) return;
+            this.drag.moved = true;
+          }
           const r = this.wrap.getBoundingClientRect();
           if (r.width <= 0 || r.height <= 0) return;
           const scale = Math.max(this.drag.vb[2] / r.width, this.drag.vb[3] / r.height);
@@ -232,7 +240,8 @@
       this.highlighted = [];
     }
 
-    setViewBox(vb, notify = false) {
+    setViewBox(vb, notify = false, fitted = false) {
+      this.isFitted = !!fitted;
       this.vb = [vb[0], vb[1], vb[2], vb[3]];
       if (this.mode === "svg" && this.svgEl) {
         this.svgEl.setAttribute("viewBox", this.vb.join(" "));
@@ -242,10 +251,28 @@
       if (notify && this.onViewBoxChange) this.onViewBoxChange(this.vb);
     }
 
-    fit(notify = true) {
-      if (!this.L || !this.W) return;
+    _computeFitViewBox() {
       const m = Math.max(this.L, this.W) * 0.03;
-      this.setViewBox([-m, -m * 2.0, this.L + 2 * m, this.W + m * 4.8], notify);
+      let topPad = Math.max(m * 3.4, this.W * 0.24);
+      let botPad = Math.max(m * 3.0, this.W * 0.2);
+      const ch = this.wrap ? this.wrap.clientHeight : 0;
+      const cw = this.wrap ? this.wrap.clientWidth : 0;
+      if (ch >= 180 && cw >= 200) {
+        const pxTop = 64;
+        const pxBot = 46;
+        const availH = Math.max(80, ch - pxTop - pxBot);
+        const scaleY = availH / this.W;
+        if (scaleY > 0) {
+          topPad = Math.max(topPad, pxTop / scaleY);
+          botPad = Math.max(botPad, pxBot / scaleY);
+        }
+      }
+      return [-m, -topPad, this.L + 2 * m, this.W + topPad + botPad];
+    }
+
+    fit(notify = false) {
+      if (!this.L || !this.W) return;
+      this.setViewBox(this._computeFitViewBox(), notify, true);
     }
 
     zoom(factor) {
@@ -254,6 +281,7 @@
       const cy = this.vb[1] + this.vb[3] / 2;
       const nw = Math.max(2, Math.min(this.L * 8, this.vb[2] * factor));
       const nh = this.vb[3] * (nw / this.vb[2]);
+      this.isFitted = false;
       this.setViewBox([cx - nw / 2, cy - nh / 2, nw, nh], true);
     }
 
@@ -267,6 +295,7 @@
       const pad = Math.max(span * 1.4, 30);
       const cx = (sx0 + sx1) / 2;
       const cy = (sy0 + sy1) / 2;
+      this.isFitted = false;
       this.setViewBox([cx - pad, cy - pad, pad * 2, pad * 2], notify);
     }
 
@@ -308,8 +337,8 @@
       this.lastDrawArgs = { inp, out, opts, L, W, pls };
       if (this.empty) this.empty.classList.add("hidden");
       if (!this.vb || !sameSheet || opts.resetView) {
-        const m = Math.max(L, W) * 0.03;
-        this.vb = [-m, -m * 2.0, L + 2 * m, W + m * 4.8];
+        this.vb = this._computeFitViewBox();
+        this.isFitted = true;
       }
       if (useCanvas) {
         this.mode = "canvas";
@@ -550,7 +579,7 @@
 
       // Thước động (không bao giờ dùng bước cố định 500 gây treo với L lớn)
       const rStepX = niceStep(L / 10);
-      const rFont = Math.max(L, W) * 0.0095;
+      const rFont = Math.max(L, W) * 0.0115;
       for (let x = 0; x <= L + 1e-6; x += rStepX) {
         const tx = mkSvg("text", {
           x: Math.min(x, L), y: W + rFont * 1.7,
@@ -653,15 +682,16 @@
     $("kN").textContent = "—";
     $("kUb").textContent = state.inputMeta ? `cận trên ${formatUb(state.inputMeta.upper_bound)}` : "cận trên —";
     $("kUtil").textContent = "—";
-    $("kUtilBar").style.width = "0";
+    $("kUtilBar").style.transform = "scaleX(0)";
     $("kWa").textContent = "—";
     $("kWaSub").textContent = "m² · mm²";
     $("kGap").textContent = "—";
     $("kGapSub").textContent = "ngưỡng ≥ 1,0 mm";
     $("kTime").textContent = "—";
     $("kEngine").textContent = "—";
-    $("rawBar").classList.add("hidden");
+    setHiddenAndRefit($("rawBar"), true);
     $("qaTabBadge").classList.add("hidden");
+    syncTabIndicator(false);
     updateExportButtons();
   }
 
@@ -675,18 +705,29 @@
     $("cancelBtn").classList.toggle("hidden", !state.job);
   }
 
+  function setHiddenAndRefit(el, hide) {
+    if (!el) return;
+    const wasHidden = el.classList.contains("hidden");
+    el.classList.toggle("hidden", !!hide);
+    if (wasHidden !== !!hide) requestAnimationFrame(refitIfNeeded);
+  }
+
   function renderSourceNote() {
     const box = $("sourceNote");
+    const wasHidden = box.classList.contains("hidden");
     clearEl(box);
     if (!state.sourceLabel) {
-      box.classList.add("hidden");
+      box.className = "source-note hidden";
+      if (!wasHidden) requestAnimationFrame(refitIfNeeded);
       return;
     }
+    const kind = ["ok", "bad", "warn"].includes(state.sourceTagKind) ? state.sourceTagKind : "";
+    box.className = kind ? `source-note tone-${kind}` : "source-note";
     if (state.sourceTag) {
-      box.appendChild(mk("span", `tag ${state.sourceTagKind || ""}`, state.sourceTag));
+      box.appendChild(mk("span", `tag ${kind}`.trim(), state.sourceTag));
     }
-    box.appendChild(document.createTextNode(state.sourceLabel));
-    box.classList.remove("hidden");
+    box.appendChild(mk("span", "source-text", state.sourceLabel));
+    if (wasHidden) requestAnimationFrame(refitIfNeeded);
   }
 
   function renderCheck(c) {
@@ -715,7 +756,8 @@
 
     const uPct = c.utilization_strict * 100;
     $("kUtil").textContent = `${fmt2Fix.format(uPct)}%`;
-    $("kUtilBar").style.width = `${Math.max(0, Math.min(100, uPct))}%`;
+    const uRatio = Number.isFinite(uPct) ? Math.max(0, Math.min(1, uPct / 100)) : 0;
+    $("kUtilBar").style.transform = `scaleX(${uRatio})`;
 
     $("kWa").textContent = `${fmt2.format(c.WA_strict / 1e6)} m²`;
     $("kWaSub").textContent = `${fmtInt.format(Math.round(c.WA_strict))} mm²`;
@@ -757,7 +799,7 @@
     if (c.warnings && c.warnings.length) {
       rb.appendChild(mk("span", "", `warnings: ${c.warnings.join(" | ")}`));
     }
-    $("rawBar").classList.remove("hidden");
+    setHiddenAndRefit($("rawBar"), false);
 
     const vCount = (diag.violations || []).length;
     const badge = $("qaTabBadge");
@@ -767,6 +809,7 @@
     } else {
       badge.classList.add("hidden");
     }
+    syncTabIndicator(false);
 
     updateExportButtons();
   }
@@ -1046,11 +1089,16 @@
     }
 
     const ref = candidates[0].chk;
-    $("ppjFormula").textContent =
-      `S = ceil(${fmtInt.format(Q)} / n_strict)  ·  M = S × (${fmt4.format(ref.L / 1000)} + ${fmt2.format(h)}) m  ·  ` +
-      (unit === "linear"
+    const fBox = $("ppjFormula");
+    clearEl(fBox);
+    const fParts = [
+      `S = ceil(${fmtInt.format(Q)} / n_strict)`,
+      `M = S × (${fmt4.format(ref.L / 1000)} + ${fmt2.format(h)}) m`,
+      unit === "linear"
         ? `C = M × ${fmtInt.format(price)} VND/m`
-        : `C = M × ${fmt4.format(ref.W / 1000)} × ${fmtInt.format(price)} VND/m²`);
+        : `C = M × ${fmt4.format(ref.W / 1000)} × ${fmtInt.format(price)} VND/m²`,
+    ];
+    for (const part of fParts) fBox.appendChild(mk("span", "formula-part", part));
 
     const computed = candidates.map((item) => {
       const c = item.chk;
@@ -1115,32 +1163,62 @@
   }
 
   /* ---------- Tabs ---------- */
-  function switchTab(tab) {
+  function syncTabIndicator(animate) {
+    const bar = $("mainTabs");
+    const ind = $("tabIndicator");
+    if (!bar || !ind) return;
+    const active = bar.querySelector(".tab.active");
+    const tabs = bar.querySelectorAll(".tab");
+    const last = tabs.length ? tabs[tabs.length - 1] : null;
+    const overflows = last ? (last.offsetLeft + last.offsetWidth + 4 > bar.clientWidth + 2) : false;
+    if (!active || overflows || bar.clientWidth <= 0) {
+      bar.classList.remove("is-ready", "is-anim");
+      return;
+    }
+    const wasReady = bar.classList.contains("is-ready");
+    const left = Math.max(4, active.offsetLeft);
+    const width = Math.max(0, active.offsetWidth);
+    bar.classList.toggle("is-anim", !!animate && wasReady);
+    ind.style.setProperty("--ind-x", `${left}px`);
+    ind.style.setProperty("--ind-w", `${width}px`);
+    bar.classList.add("is-ready");
+  }
+
+  function switchTab(tab, opts) {
     state.activeTab = tab;
     const map = { solve: "viewSolve", compare: "viewCompare", qa: "viewQa", ppj: "viewPpj" };
     for (const [k, vid] of Object.entries(map)) {
       $(vid).classList.toggle("hidden", k !== tab);
     }
+    let activeBtn = null;
     document.querySelectorAll(".tab[data-tab]").forEach((btn) => {
       const on = btn.dataset.tab === tab;
       btn.classList.toggle("active", on);
       btn.setAttribute("aria-selected", on ? "true" : "false");
+      btn.setAttribute("tabindex", on ? "0" : "-1");
+      if (on) activeBtn = btn;
     });
+    syncTabIndicator(true);
+    if (opts && opts.focus && activeBtn) activeBtn.focus();
     if (tab === "solve") redrawPrimary(false);
     else if (tab === "compare") renderCompareView(false);
     else if (tab === "qa") renderQaView(false);
     else if (tab === "ppj") renderPpjView();
+    requestAnimationFrame(refitIfNeeded);
   }
 
   /* ---------- Background job banner ---------- */
   function updateBgBanner() {
     const b = $("bgJobBanner");
-    if (state.job && state.job.inputHash !== state.inputHash) {
+    const wasHidden = b.classList.contains("hidden");
+    const show = !!(state.job && state.job.inputHash !== state.inputHash);
+    if (show) {
       $("bgJobTxt").textContent = `Tác vụ #${state.job.id} đang chạy cho đề khác (${state.job.inputName || state.job.inputHash.slice(0, 8)}). Kết quả sẽ không ghi đè đề hiện tại.`;
       b.classList.remove("hidden");
     } else {
       b.classList.add("hidden");
     }
+    if (wasHidden !== !show) requestAnimationFrame(refitIfNeeded);
   }
 
   /* ---------- Input / Output Loading (strict generation tokens) ---------- */
@@ -1158,7 +1236,7 @@
     $("platePill").textContent = `${fmtInt.format(Number(inp.L))} × ${fmtInt.format(Number(inp.W))} mm`;
     const warnTxt = meta && meta.warnings && meta.warnings.length ? ` · ${meta.warnings.length} cảnh báo` : "";
     $("inMeta").textContent = `${name} · ${meta.n_types} loại · ${meta.total_qty} mảnh/bộ · UB ${formatUb(meta.upper_bound)} · ${hash.slice(0, 8)}${warnTxt}`;
-    $("inMeta").className = `meta-line${warnTxt ? " warn" : ""}`;
+    $("inMeta").className = `meta-line meta-box${warnTxt ? " warn" : ""}`;
     drawPiecesGrid(inp);
     resetKpis();
     renderSourceNote();
@@ -1169,8 +1247,8 @@
     updateBgBanner();
     updateExportButtons();
     // Ẩn live panel nếu job thuộc đề khác hoặc chế độ kiểm định khác
-    if (state.job && (state.job.inputHash !== hash || (state.job.inputMode && state.job.inputMode !== state.mode))) {
-      $("livePanel").classList.add("hidden");
+    if (!state.job || state.job.inputHash !== hash || (state.job.inputMode && state.job.inputMode !== state.mode)) {
+      setHiddenAndRefit($("livePanel"), true);
     }
   }
 
@@ -1195,7 +1273,7 @@
     state.resultSeq += 1;
     setDemoButtonsActive(null);
     $("inMeta").textContent = `Đang tải ${name}...`;
-    $("inMeta").className = "meta-line";
+    $("inMeta").className = "meta-line meta-box";
     try {
       const data = await apiFetch(`/api/sample/${encodeURIComponent(name)}`);
       if (mySeq !== state.inputSeq) return;
@@ -1203,7 +1281,7 @@
     } catch (e) {
       if (mySeq !== state.inputSeq) return;
       $("inMeta").textContent = `Lỗi nạp đề: ${e.message}`;
-      $("inMeta").className = "meta-line err";
+      $("inMeta").className = "meta-line meta-box err";
       addLog(`Không nạp được đề ${name}: ${e.message}`, "err");
     }
   }
@@ -1218,7 +1296,7 @@
     state.resultSeq += 1;
     setDemoButtonsActive(null);
     $("inMeta").textContent = `Đang kiểm định ${file.name}...`;
-    $("inMeta").className = "meta-line";
+    $("inMeta").className = "meta-line meta-box";
     try {
       const txt = await file.text();
       if (mySeq !== state.inputSeq) return;
@@ -1227,7 +1305,7 @@
     } catch (e) {
       if (mySeq !== state.inputSeq) return;
       $("inMeta").textContent = `Tệp đề không hợp lệ: ${e.message}`;
-      $("inMeta").className = "meta-line err";
+      $("inMeta").className = "meta-line meta-box err";
       addLog(`Tệp đề ${file.name} bị từ chối: ${e.message}`, "err");
     }
   }
@@ -1351,11 +1429,15 @@
   }
 
   function renderLivePanel(snap) {
+    const lp = $("livePanel");
+    const wasHidden = lp.classList.contains("hidden");
     if (!snap || snap.input_hash !== state.inputHash) {
-      $("livePanel").classList.add("hidden");
+      lp.classList.add("hidden");
+      if (!wasHidden) requestAnimationFrame(refitIfNeeded);
       return;
     }
-    $("livePanel").classList.remove("hidden");
+    lp.classList.remove("hidden");
+    if (wasHidden) requestAnimationFrame(refitIfNeeded);
     const stLabels = {
       starting: "Đang khởi tạo (lần đầu nạp thư viện có thể mất vài giây)",
       running: "Đang tối ưu",
@@ -1385,7 +1467,8 @@
     const el = isFin(snap.elapsed_s) ? snap.elapsed_s : 0;
     const lim = isFin(snap.time_limit) && snap.time_limit > 0 ? snap.time_limit : 1;
     $("liveClock").textContent = `${fmt2.format(el)} / ${fmtInt.format(lim)} s`;
-    $("liveBar").style.width = `${Math.max(0, Math.min(100, (el / lim) * 100))}%`;
+    const lRatio = (Number.isFinite(el) && Number.isFinite(lim) && lim > 0) ? Math.max(0, Math.min(1, el / lim)) : 0;
+    $("liveBar").style.transform = `scaleX(${lRatio})`;
     const gMap = { job_object: "Win32 Job Object (cây tiến trình)", process_group: "POSIX process group", best_effort: "best-effort" };
     $("cancelHint").textContent = `Cơ chế hủy: ${gMap[snap.cancel_guarantee] || snap.cancel_guarantee}.`;
   }
@@ -1466,7 +1549,7 @@
       }
       const sameModeLive = !snap.input_mode || snap.input_mode === $("modeSelect").value;
       if (snap.input_hash === state.inputHash && sameModeLive) renderLivePanel(snap);
-      else if (snap.input_hash === state.inputHash) $("livePanel").classList.add("hidden");
+      else if (snap.input_hash === state.inputHash) setHiddenAndRefit($("livePanel"), true);
 
       const terminal = ["completed", "cancelled", "timed_out", "failed"].includes(snap.status);
       if (!terminal) {
@@ -1520,7 +1603,7 @@
           renderLivePanel(snap);
         } else if (snap.input_hash === state.inputHash) {
           setTimeout(() => {
-            if (!state.job && state.inputHash === snap.inputHash) $("livePanel").classList.add("hidden");
+            if (!state.job && state.inputHash === snap.input_hash) setHiddenAndRefit($("livePanel"), true);
           }, 1200);
         }
       }
@@ -1530,7 +1613,7 @@
       if (e && (e.status === 404 || e.status === 410)) {
         state.job = null;
         setConn("ok", "Sẵn sàng");
-        $("livePanel").classList.add("hidden");
+        setHiddenAndRefit($("livePanel"), true);
         updateBgBanner();
         updateExportButtons();
         addLog(`Job #${jobId} không còn tồn tại trên máy chủ (HTTP ${e.status}). Đã dừng theo dõi.`, "warn");
@@ -1684,14 +1767,29 @@
     const t = theme === "dark" ? "dark" : "light";
     document.documentElement.dataset.theme = t;
     $("themeTxt").textContent = t === "dark" ? "Sáng" : "Tối";
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute("content", t === "dark" ? "#11171b" : "#eef2f1");
     try { localStorage.setItem("tac_theme", t); } catch {}
     for (const v of [solveViewer, qaViewer, cmpViewerA, cmpViewerB]) {
       if (v.mode === "canvas" && v.lastDrawArgs) v._renderCanvas();
     }
   }
 
-  document.querySelectorAll(".tab[data-tab]").forEach((btn) => {
+  const tabBtns = Array.from(document.querySelectorAll(".tab[data-tab]"));
+  tabBtns.forEach((btn, idx) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    btn.addEventListener("keydown", (e) => {
+      if (!tabBtns.length) return;
+      let next = -1;
+      if (e.key === "ArrowRight") next = (idx + 1) % tabBtns.length;
+      else if (e.key === "ArrowLeft") next = (idx - 1 + tabBtns.length) % tabBtns.length;
+      else if (e.key === "Home") next = 0;
+      else if (e.key === "End") next = tabBtns.length - 1;
+      if (next >= 0) {
+        e.preventDefault();
+        switchTab(tabBtns[next].dataset.tab, { focus: true });
+      }
+    });
   });
   $("themeBtn").addEventListener("click", () => {
     applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
@@ -1751,6 +1849,8 @@
   function setTimeVal(v) {
     const n = Math.max(5, Math.min(110, Math.round(Number(v) || 15)));
     $("timeSlider").value = String(n);
+    const pct = ((n - 5) / 105) * 100;
+    $("timeSlider").style.setProperty("--pct", `${Math.max(0, Math.min(100, pct)).toFixed(2)}%`);
     $("timeOut").textContent = `${n} s`;
     document.querySelectorAll("#timePresets button").forEach((b) => b.classList.toggle("on", Number(b.dataset.t) === n));
   }
@@ -1772,6 +1872,7 @@
   $("solveTightBtn").addEventListener("click", () => {
     state.showTightest = !state.showTightest;
     $("solveTightBtn").classList.toggle("on", state.showTightest);
+    $("solveTightBtn").setAttribute("aria-pressed", state.showTightest ? "true" : "false");
     redrawPrimary(false);
   });
 
@@ -1812,9 +1913,29 @@
   $("dlSvgIllusBtn").addEventListener("click", exportIllustratedSvg);
   $("dlSvgPhysBtn").addEventListener("click", exportPhysicalSvg);
 
-  window.addEventListener("resize", () => {
+  let resizeRaf = 0;
+  function refitIfNeeded() {
     for (const v of [solveViewer, qaViewer, cmpViewerA, cmpViewerB]) {
-      if (v.mode === "canvas" && v.lastDrawArgs) v._renderCanvas();
+      const visible = !!(v.wrap && v.wrap.clientHeight > 0 && v.wrap.clientWidth > 0);
+      if (!visible || !v.lastDrawArgs) continue;
+      if (v.isFitted) {
+        v.fit(false);
+      } else if (v.mode === "canvas") {
+        v._renderCanvas();
+      }
+    }
+  }
+  ["consoleBox", "rawBar"].forEach((id) => {
+    const el = $(id);
+    if (el) el.addEventListener("toggle", () => requestAnimationFrame(refitIfNeeded));
+  });
+  window.addEventListener("resize", () => {
+    if (!resizeRaf) {
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0;
+        syncTabIndicator(false);
+        refitIfNeeded();
+      });
     }
   });
 
@@ -1822,6 +1943,8 @@
   async function init() {
     try { applyTheme(localStorage.getItem("tac_theme") || "light"); } catch { applyTheme("light"); }
     setTimeVal(15);
+    if (window.innerHeight <= 760 && $("consoleBox")) $("consoleBox").removeAttribute("open");
+    requestAnimationFrame(() => syncTabIndicator(false));
     state.mode = $("modeSelect").value || "competition_strict";
 
     const [healthRes, demosRes, samplesRes] = await Promise.allSettled([

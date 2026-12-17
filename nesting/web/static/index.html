@@ -3,70 +3,97 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Tấc · Bàn tối ưu &amp; kiểm định sơ đồ cắt</title>
+  <meta name="description" content="Tấc: bàn tối ưu xếp rập 2D phi quy tắc, đối chứng A/B, kiểm định khe hở strict và ước tính tiêu hao vải ngoại tuyến.">
+  <meta name="theme-color" content="#eef2f1">
+  <title>Tấc - Bàn tối ưu và kiểm định sơ đồ cắt</title>
   <link rel="icon" href="/logo.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+  <a class="skip-link" href="#mainWorkspace">Chuyển tới vùng làm việc chính</a>
+
   <header class="top">
     <div class="brand">
-      <img src="/logo.svg" alt="Logo Tấc" width="26" height="26">
-      <span>Tấc</span>
-      <span class="sub">Tấc vải, tấc vàng</span>
+      <img src="/logo.svg" alt="Logo Tấc" width="32" height="32">
+      <div class="brand-copy">
+        <h1 class="brand-name">Tấc</h1>
+        <span class="sub">Tấc vải, tấc vàng</span>
+      </div>
     </div>
 
-    <nav class="tabs" role="tablist" aria-label="Chế độ làm việc">
-      <button class="tab active" role="tab" aria-selected="true" data-tab="solve" id="tabBtnSolve">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M5.5 6.5L10.5 8l-5 1.5z" fill="currentColor" stroke="none"/></svg>
-        Tối ưu
+    <nav class="tabs" id="mainTabs" role="tablist" aria-label="Chế độ làm việc">
+      <span class="tab-indicator" id="tabIndicator" aria-hidden="true"></span>
+      <button class="tab active" type="button" role="tab" aria-selected="true" aria-controls="viewSolve" tabindex="0" data-tab="solve" id="tabBtnSolve">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2.5"/><path d="M6.4 6.2 10.6 8l-4.2 1.8V6.2Z" fill="currentColor" stroke="none"/></svg>
+        <span>Tối ưu</span>
       </button>
-      <button class="tab" role="tab" aria-selected="false" data-tab="compare" id="tabBtnCompare">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="1.5" y="3" width="5.5" height="10" rx="1"/><rect x="9" y="3" width="5.5" height="10" rx="1"/></svg>
-        So sánh A/B
+      <button class="tab" type="button" role="tab" aria-selected="false" aria-controls="viewCompare" tabindex="-1" data-tab="compare" id="tabBtnCompare">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.75" y="3" width="5" height="10" rx="1.6"/><rect x="9.25" y="3" width="5" height="10" rx="1.6"/></svg>
+        <span>So sánh A/B</span>
       </button>
-      <button class="tab" role="tab" aria-selected="false" data-tab="qa" id="tabBtnQa">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
-        Kiểm định QA
+      <button class="tab" type="button" role="tab" aria-selected="false" aria-controls="viewQa" tabindex="-1" data-tab="qa" id="tabBtnQa">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/></svg>
+        <span>Kiểm định QA</span>
         <span class="badge-cnt hidden" id="qaTabBadge">0</span>
       </button>
-      <button class="tab" role="tab" aria-selected="false" data-tab="ppj" id="tabBtnPpj">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2.5 12.5h11M4 12.5V8M8 12.5V5M12 12.5V3.5"/></svg>
-        Ước tính PPJ
+      <button class="tab" type="button" role="tab" aria-selected="false" aria-controls="viewPpj" tabindex="-1" data-tab="ppj" id="tabBtnPpj">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12.75h11M4.25 12.75V8.5M8 12.75V5.5M11.75 12.75V3.5"/></svg>
+        <span>Ước tính PPJ</span>
       </button>
     </nav>
 
     <div class="spacer"></div>
-    <span class="pill"><i class="dot" id="connDot"></i><span id="connTxt">Đang kết nối</span></span>
-    <span class="pill mono" id="platePill">6000 × 1500 mm</span>
-    <button class="iconbtn" id="themeBtn" type="button" aria-label="Đổi giao diện sáng hoặc tối">
-      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/></svg>
-      <span id="themeTxt">Tối</span>
-    </button>
+
+    <div class="top-tools">
+      <span class="pill pill-status" aria-live="polite"><i class="dot" id="connDot" aria-hidden="true"></i><span id="connTxt">Đang kết nối</span></span>
+      <span class="pill pill-plate mono" id="platePill">6000 × 1500 mm</span>
+      <button class="iconbtn theme-btn" id="themeBtn" type="button" aria-label="Đổi giao diện sáng hoặc tối">
+        <svg class="ico-sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="2.8"/><path d="M8 1.6v1.4M8 13v1.4M1.6 8H3M13 8h1.4M3.5 3.5l1 1M11.5 11.5l1 1M12.5 3.5l-1 1M4.5 11.5l-1 1"/></svg>
+        <svg class="ico-moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 9.9A5.4 5.4 0 0 1 6.1 2.8a5.6 5.6 0 1 0 7.1 7.1Z"/></svg>
+        <span id="themeTxt">Tối</span>
+      </button>
+    </div>
   </header>
 
   <div class="banner hidden" id="bgJobBanner" role="status" aria-live="polite">
+    <svg class="banner-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 5v3.2l2 1.2"/></svg>
     <strong id="bgJobTxt"></strong>
     <button type="button" id="bgJobCancelBtn">Hủy tác vụ</button>
   </div>
 
   <aside aria-label="Bảng điều khiển">
     <section class="group">
-      <h2>Kịch bản lưu sẵn <small>Offline</small></h2>
+      <h2>
+        <span class="group-title">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5A2 2 0 0 1 5 2.5h6a2 2 0 0 1 2 2v9l-5-2.8-5 2.8v-9Z"/></svg>
+          Kịch bản lưu sẵn
+        </span>
+        <small class="group-chip">Offline</small>
+      </h2>
       <div class="demo-list" id="demoList">
-        <div class="meta-line">Đang tải danh sách demo...</div>
+        <div class="meta-line">Đang tải danh sách demo…</div>
       </div>
     </section>
 
     <section class="group">
-      <h2>Nạp đề bài <small id="sampleCount"></small></h2>
+      <h2>
+        <span class="group-title">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2H4.8A1.8 1.8 0 0 0 3 3.8v8.4A1.8 1.8 0 0 0 4.8 14h6.4a1.8 1.8 0 0 0 1.8-1.8V5.5L9.5 2Z"/><path d="M9.5 2v3.5H13"/></svg>
+          Nạp đề bài
+        </span>
+        <small id="sampleCount"></small>
+      </h2>
       <label class="field">
         <span>Tệp mẫu trong thư mục dữ liệu</span>
-        <select id="sampleSelect"><option value="">Đang tải...</option></select>
+        <select id="sampleSelect"><option value="">Đang tải…</option></select>
       </label>
       <label class="drop" id="dropIn">
         <input type="file" id="fileIn" accept=".json,application/json">
-        <strong>Tải tệp đề JSON</strong>
-        <span>Kéo thả hoặc bấm chọn (tối đa 5 MB)</span>
+        <svg class="drop-ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13V4.5m0 0-3 3m3-3 3 3"/><path d="M3.75 13v1.25A2 2 0 0 0 5.75 16.25h8.5a2 2 0 0 0 2-2V13"/></svg>
+        <span class="drop-copy">
+          <strong>Tải tệp đề JSON</strong>
+          <span>Kéo thả hoặc chọn (tối đa 5&nbsp;MB)</span>
+        </span>
       </label>
       <label class="field">
         <span>Chế độ kiểm định đầu vào</span>
@@ -75,11 +102,17 @@
           <option value="research">Nghiên cứu (research)</option>
         </select>
       </label>
-      <div class="meta-line" id="inMeta">Chưa nạp đề.</div>
+      <div class="meta-line meta-box" id="inMeta">Chưa nạp đề.</div>
     </section>
 
     <section class="group">
-      <h2>Chạy tối ưu trực tiếp <small id="engineCaps"></small></h2>
+      <h2>
+        <span class="group-title">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.8 1.8 3.6 8.8h4l-.4 5.4 5.2-7h-4l.4-5.4Z"/></svg>
+          Chạy tối ưu trực tiếp
+        </span>
+        <small id="engineCaps"></small>
+      </h2>
       <label class="field">
         <span>Engine giải</span>
         <select id="engineSelect">
@@ -89,12 +122,14 @@
         </select>
       </label>
       <div class="field">
-        <span>Ngân sách thời gian (giây)</span>
+        <div class="field-head">
+          <span>Ngân sách thời gian (giây)</span>
+          <output class="mono time-out" id="timeOut">15 s</output>
+        </div>
         <div class="range-row">
           <input type="range" id="timeSlider" min="5" max="110" step="1" value="15" aria-label="Thời gian chạy tối đa">
-          <output class="mono" id="timeOut">15 s</output>
         </div>
-        <div class="presets" id="timePresets">
+        <div class="presets" id="timePresets" role="group" aria-label="Mốc thời gian gợi ý">
           <button type="button" data-t="5">5s</button>
           <button type="button" data-t="15" class="on">15s</button>
           <button type="button" data-t="30">30s</button>
@@ -103,87 +138,115 @@
         </div>
       </div>
       <div class="btn-row">
-        <button type="button" class="btn primary" id="runBtn" disabled>Chạy tối ưu</button>
-        <button type="button" class="btn danger hidden" id="cancelBtn">Hủy</button>
+        <button type="button" class="btn primary" id="runBtn" disabled>
+          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M5 3.6c0-.72.78-1.17 1.4-.81l6.8 3.9a.93.93 0 0 1 0 1.62l-6.8 3.9A.93.93 0 0 1 5 11.4V3.6Z"/></svg>
+          <span>Chạy tối ưu</span>
+        </button>
+        <button type="button" class="btn danger hidden" id="cancelBtn">
+          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.8"/></svg>
+          <span>Hủy</span>
+        </button>
       </div>
       <p class="hint" id="cancelHint">Hủy chấm dứt tiến trình con cô lập ở phía server.</p>
     </section>
 
     <section class="group">
-      <h2>Chấm tệp &amp; xuất sơ đồ</h2>
+      <h2>
+        <span class="group-title">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v7.5m0 0-2.6-2.6M8 10l2.6-2.6"/><path d="M2.75 11.25v.75A1.75 1.75 0 0 0 4.5 13.75h7a1.75 1.75 0 0 0 1.75-1.75v-.75"/></svg>
+          Chấm tệp và xuất sơ đồ
+        </span>
+      </h2>
       <label class="drop" id="dropOut">
         <input type="file" id="fileOut" accept=".json,application/json">
-        <strong>Chấm lời giải JSON có sẵn</strong>
-        <span>Kiểm định strict bằng validator.py (tối đa 8 MB)</span>
+        <svg class="drop-ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7.25 10.25 1.85 1.85 3.8-4.1"/><rect x="3.5" y="3.5" width="13" height="13" rx="3"/></svg>
+        <span class="drop-copy">
+          <strong>Chấm lời giải JSON có sẵn</strong>
+          <span>Kiểm định strict validator.py (tối đa 8&nbsp;MB)</span>
+        </span>
       </label>
       <div class="export-stack">
-        <button type="button" class="btn full" id="dlJsonBtn" disabled>Tải lời giải JSON</button>
-        <button type="button" class="btn full" id="dlSvgIllusBtn" disabled>Xuất SVG minh họa</button>
-        <button type="button" class="btn full" id="dlSvgPhysBtn" disabled>Xuất SVG vật lý sạch (mm)</button>
+        <button type="button" class="btn full" id="dlJsonBtn" disabled>
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 3.2c-1 0-1.5.55-1.5 1.5V6c0 .8-.35 1.4-1 1.7v.6c.65.3 1 .9 1 1.7v1.3c0 .95.5 1.5 1.5 1.5M10.5 3.2c1 0 1.5.55 1.5 1.5V6c0 .8.35 1.4 1 1.7v.6c-.65.3-1 .9-1 1.7v1.3c0 .95-.5 1.5-1.5 1.5"/></svg>
+          <span>Tải lời giải JSON</span>
+        </button>
+        <button type="button" class="btn full" id="dlSvgIllusBtn" disabled>
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.75" width="12" height="10.5" rx="2"/><circle cx="5.75" cy="6.25" r="1.1"/><path d="m3.5 11.75 3.1-3.1 2.1 2 2.1-2.2 1.7 1.9"/></svg>
+          <span>Xuất SVG minh họa</span>
+        </button>
+        <button type="button" class="btn full" id="dlSvgPhysBtn" disabled>
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5.2 10.8 2.5 13.5 10.8 5.2 13.5 2.5 5.2Z"/><path d="M6.2 4 7.1 5.9M9.2 3 10.1 4.9M3.7 8l1.9.9"/></svg>
+          <span>Xuất SVG vật lý sạch (mm)</span>
+        </button>
       </div>
       <p class="hint">SVG vật lý dựng mới từ tọa độ 9 chữ số thập phân (mm, không lưới/chữ), chỉ mở khi hợp lệ và hoàn tất kiểm định; chưa gồm kerf dao hay chuẩn DXF-AAMA.</p>
     </section>
 
     <section class="group">
-      <h2>Mảnh trong một bộ <small id="pieceCount"></small></h2>
+      <h2>
+        <span class="group-title">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.5h5v4.5h-5V3.5ZM9.5 3.5h4v3h-4v-3ZM2.5 10h4v3h-4v-3ZM8.5 8.5h5V13h-5V8.5Z"/></svg>
+          Mảnh trong một bộ
+        </span>
+        <small id="pieceCount"></small>
+      </h2>
       <div class="pieces-grid" id="piecesGrid"></div>
     </section>
   </aside>
 
-  <main>
-    <!-- Strict KPI Strip (shared by Solve & QA) -->
+  <main id="mainWorkspace" tabindex="-1">
     <section class="kpis" id="kpiStrip" aria-label="Chỉ số kiểm định strict">
       <div class="kpi">
         <span class="lbl">Trạng thái strict</span>
-        <strong class="val" id="kVerdict">—</strong>
+        <strong class="val" id="kVerdict">Chưa chấm</strong>
         <span class="sub" id="kVerdictSub">chưa có lời giải</span>
       </div>
       <div class="kpi">
         <span class="lbl">Số bộ hợp lệ (n_strict)</span>
-        <strong class="val" id="kN">—</strong>
-        <span class="sub" id="kUb">cận trên —</span>
+        <strong class="val val-hero" id="kN">Chưa có</strong>
+        <span class="sub" id="kUb">cận trên chưa có</span>
       </div>
       <div class="kpi">
         <span class="lbl">Sử dụng vải strict</span>
-        <strong class="val" id="kUtil">—</strong>
-        <div class="bar"><i id="kUtilBar"></i></div>
+        <strong class="val" id="kUtil">Chưa có</strong>
+        <div class="bar" aria-hidden="true"><i id="kUtilBar"></i></div>
       </div>
       <div class="kpi">
         <span class="lbl">Vải thừa WA_strict</span>
-        <strong class="val" id="kWa">—</strong>
-        <span class="sub" id="kWaSub">m² · mm²</span>
+        <strong class="val" id="kWa">Chưa có</strong>
+        <span class="sub" id="kWaSub">chưa có lời giải</span>
       </div>
       <div class="kpi">
         <span class="lbl">Khe nhỏ nhất (min_gap)</span>
-        <strong class="val" id="kGap">—</strong>
+        <strong class="val" id="kGap">Chưa đo</strong>
         <span class="sub" id="kGapSub">ngưỡng ≥ 1,0 mm</span>
       </div>
       <div class="kpi">
         <span class="lbl">Thời gian / Engine</span>
-        <strong class="val" id="kTime">—</strong>
-        <span class="sub" id="kEngine">—</span>
+        <strong class="val" id="kTime">Chưa chạy</strong>
+        <span class="sub" id="kEngine">chờ tác vụ</span>
       </div>
     </section>
 
     <div class="source-note hidden" id="sourceNote"></div>
 
     <details class="raw-bar hidden" id="rawBar">
-      <summary>Chẩn đoán thô (Raw Diagnostics — không dùng để xếp hạng thi đấu)</summary>
+      <summary>Chẩn đoán thô (Raw Diagnostics, không dùng để xếp hạng thi đấu)</summary>
       <div class="raw-body" id="rawBody"></div>
     </details>
 
     <section class="live-panel hidden" id="livePanel" aria-live="polite">
       <div class="live-top">
         <span class="tag warn" id="liveStage">Đang chạy</span>
-        <span class="mono" id="liveEngine">engine: —</span>
-        <span class="mono" id="liveBest">n_best: 0</span>
-        <span class="mono" id="liveTry">đang thử: —</span>
-        <span class="mono" id="liveW">w_best: —</span>
+        <span class="mono live-stat" id="liveEngine">engine: chờ</span>
+        <span class="mono live-stat" id="liveBest">n_best: 0</span>
+        <span class="mono live-stat" id="liveTry">đang thử: chờ</span>
+        <span class="mono live-stat" id="liveW">w_best: chờ</span>
         <span class="tag ok hidden" id="liveRescue">Trans-SLP rescue</span>
         <span class="spacer"></span>
-        <span class="mono" id="liveClock">0,0 / 0 s</span>
+        <span class="mono live-clock" id="liveClock">0,0 / 0 s</span>
       </div>
-      <div class="live-track" id="liveTrack"><i id="liveBar"></i></div>
+      <div class="live-track" id="liveTrack" aria-hidden="true"><i id="liveBar"></i></div>
     </section>
 
     <!-- Tab 1: Solve -->
@@ -191,14 +254,19 @@
       <div class="viewer-wrap" id="solveViewer">
         <div class="viewer-stage" id="solveStage"></div>
         <div class="viewer-empty" id="solveEmpty">Chọn một kịch bản demo ở góc trái hoặc nạp tệp đề JSON để bắt đầu.</div>
-        <div class="viewer-toolbar">
-          <button type="button" id="solveZin" aria-label="Phóng to">+</button>
-          <button type="button" id="solveZout" aria-label="Thu nhỏ">−</button>
+        <div class="viewer-toolbar" role="toolbar" aria-label="Công cụ khung xem sơ đồ">
+          <button type="button" class="vt-ico" id="solveZin" aria-label="Phóng to" title="Phóng to">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>
+          </button>
+          <button type="button" class="vt-ico" id="solveZout" aria-label="Thu nhỏ" title="Thu nhỏ">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3.5 8h9"/></svg>
+          </button>
           <button type="button" id="solveZfit">Vừa khung</button>
-          <button type="button" id="solveColorBtn" class="on">Màu theo bộ</button>
-          <button type="button" id="solveTightBtn" class="on">Khe sát nhất</button>
+          <span class="vt-sep" aria-hidden="true"></span>
+          <button type="button" id="solveColorBtn" title="Chuyển chế độ tô màu theo bộ hoặc theo loại mảnh">Màu theo bộ</button>
+          <button type="button" id="solveTightBtn" class="on" aria-pressed="true">Khe sát nhất</button>
         </div>
-        <div class="viewer-legend" id="solveLegend">—</div>
+        <div class="viewer-legend" id="solveLegend">Chưa có sơ đồ</div>
         <div class="viewer-tip hidden" id="solveTip"></div>
       </div>
 
@@ -211,19 +279,22 @@
     <!-- Tab 2: A/B Compare -->
     <section class="view hidden" id="viewCompare" role="tabpanel" aria-labelledby="tabBtnCompare">
       <div class="compare-bar">
-        <label>
-          <span>Kịch bản đối chứng:</span>
+        <label class="cmp-field">
+          <span>Kịch bản đối chứng</span>
           <select id="cmpDemoSelect"></select>
         </label>
-        <label>
-          <input type="checkbox" id="cmpSyncChk" checked>
+        <label class="switch-field">
+          <input type="checkbox" class="switch-input" id="cmpSyncChk" checked>
           <span>Đồng bộ Zoom / Pan</span>
         </label>
-        <button type="button" class="iconbtn" id="cmpFitBtn">Vừa khung cả hai</button>
+        <button type="button" class="iconbtn" id="cmpFitBtn">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6V3.5A1 1 0 0 1 3.5 2.5H6M10 2.5h2.5a1 1 0 0 1 1 1V6M13.5 10v2.5a1 1 0 0 1-1 1H10M6 13.5H3.5a1 1 0 0 1-1-1V10"/></svg>
+          <span>Vừa khung cả hai</span>
+        </button>
         <button type="button" class="iconbtn" id="cmpColorBtn">Màu theo bộ</button>
-        <button type="button" class="iconbtn hidden" id="cmpUseLiveBtn">Đưa kết quả chạy hiện tại vào B</button>
+        <button type="button" class="iconbtn iconbtn-accent hidden" id="cmpUseLiveBtn">Đưa kết quả chạy hiện tại vào B</button>
         <span class="spacer"></span>
-        <span class="meta-line" id="cmpNote">Chỉ so sánh cùng đề bài và cùng quy cách tấm.</span>
+        <span class="meta-line cmp-note" id="cmpNote">Chỉ so sánh cùng đề bài và cùng quy cách tấm.</span>
       </div>
 
       <div class="compare-split">
@@ -231,19 +302,19 @@
           <div class="viewer-title" id="cmpTitleA">Phương án A</div>
           <div class="viewer-stage" id="cmpStageA"></div>
           <div class="viewer-empty" id="cmpEmptyA">Chọn một kịch bản so sánh ở thanh trên.</div>
-          <div class="viewer-legend" id="cmpLegendA">—</div>
+          <div class="viewer-legend" id="cmpLegendA">Chưa có sơ đồ</div>
           <div class="viewer-tip hidden" id="cmpTipA"></div>
         </div>
         <div class="viewer-wrap" id="cmpViewerB">
           <div class="viewer-title" id="cmpTitleB">Phương án B</div>
           <div class="viewer-stage" id="cmpStageB"></div>
           <div class="viewer-empty" id="cmpEmptyB">Chọn một kịch bản so sánh ở thanh trên.</div>
-          <div class="viewer-legend" id="cmpLegendB">—</div>
+          <div class="viewer-legend" id="cmpLegendB">Chưa có sơ đồ</div>
           <div class="viewer-tip hidden" id="cmpTipB"></div>
         </div>
       </div>
 
-      <div class="table-wrap">
+      <div class="table-wrap compare-table-wrap">
         <table class="data" aria-label="Bảng đối chiếu chỉ số A và B">
           <thead>
             <tr>
@@ -264,12 +335,16 @@
         <div class="viewer-wrap" id="qaViewer">
           <div class="viewer-stage" id="qaStage"></div>
           <div class="viewer-empty" id="qaEmpty">Nạp hoặc chấm một lời giải để kiểm định chi tiết từng vi phạm.</div>
-          <div class="viewer-toolbar">
-            <button type="button" id="qaZin" aria-label="Phóng to">+</button>
-            <button type="button" id="qaZout" aria-label="Thu nhỏ">−</button>
+          <div class="viewer-toolbar" role="toolbar" aria-label="Công cụ khung xem kiểm định">
+            <button type="button" class="vt-ico" id="qaZin" aria-label="Phóng to" title="Phóng to">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>
+            </button>
+            <button type="button" class="vt-ico" id="qaZout" aria-label="Thu nhỏ" title="Thu nhỏ">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3.5 8h9"/></svg>
+            </button>
             <button type="button" id="qaZfit">Vừa khung</button>
           </div>
-          <div class="viewer-legend" id="qaLegend">—</div>
+          <div class="viewer-legend" id="qaLegend">Chưa có sơ đồ</div>
           <div class="viewer-tip hidden" id="qaTip"></div>
         </div>
 
@@ -277,7 +352,10 @@
           <div class="qa-head">
             <h3 id="qaHeading">Danh sách vi phạm</h3>
             <div class="meta-line" id="qaSummary">Chưa có dữ liệu kiểm định.</div>
-            <button type="button" class="btn full" id="qaLoadDemoBtn">Mở demo lỗi mẫu (set_000000)</button>
+            <button type="button" class="btn full" id="qaLoadDemoBtn">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.4 14 13H2L8 2.4Z"/><path d="M8 6.4v3M8 11.2h.01"/></svg>
+              <span>Mở demo lỗi mẫu (set_000000)</span>
+            </button>
           </div>
           <div class="qa-scroll" id="qaList"></div>
         </div>
@@ -288,9 +366,12 @@
     <section class="view scroll-y hidden" id="viewPpj" role="tabpanel" aria-labelledby="tabBtnPpj">
       <div class="ppj-body">
         <div class="notice">
-          <strong>Chế độ mô phỏng kinh doanh (tách biệt hoàn toàn khỏi điểm thi đấu).</strong>
-          Công cụ này tính số tấm vải nguyên cần trải và chi phí sơ bộ từ chỉ số <span class="mono">n_strict</span> đã kiểm định hợp lệ.
-          Phần trăm tiết kiệm chi phí vải được tính từ <strong>số tấm nguyên</strong>, tuyệt đối không đánh đồng với phần trăm giảm vải thừa (<span class="mono">%ΔWA</span>).
+          <svg class="notice-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 7.2v3.6M8 5.2h.01"/></svg>
+          <div>
+            <strong>Chế độ mô phỏng kinh doanh (tách biệt hoàn toàn khỏi điểm thi đấu).</strong>
+            Công cụ này tính số tấm vải nguyên cần trải và chi phí sơ bộ từ chỉ số <span class="mono">n_strict</span> đã kiểm định hợp lệ.
+            Phần trăm tiết kiệm chi phí vải được tính từ <strong>số tấm nguyên</strong>, tuyệt đối không đánh đồng với phần trăm giảm vải thừa (<span class="mono">%ΔWA</span>).
+          </div>
         </div>
 
         <div class="ppj-grid">
@@ -315,10 +396,10 @@
           </label>
         </div>
 
-        <div class="notice bad hidden" id="ppjWarn"></div>
+        <div class="notice bad hidden" id="ppjWarn" role="alert"></div>
 
         <div class="ppj-section">
-          <h3 id="ppjTableTitle">Ước tính tiêu hao &amp; chi phí vải</h3>
+          <h3 id="ppjTableTitle">Ước tính tiêu hao và chi phí vải</h3>
           <div class="table-wrap">
             <table class="data">
               <thead>
@@ -334,11 +415,15 @@
               <tbody id="ppjTableBody"></tbody>
             </table>
           </div>
-          <div class="formula-box" id="ppjFormula">S = ceil(Q / n_strict)  ·  M = S × (L/1000 + h)  ·  Tiết kiệm = (C_A − C_B) / C_A (khi C_A &gt; 0)</div>
+          <div class="formula-box" id="ppjFormula">
+            <span class="formula-part">S = ceil(Q / n_strict)</span>
+            <span class="formula-part">M = S × (L/1000 + h)</span>
+            <span class="formula-part">Tiết kiệm = (C_A − C_B) / C_A (khi C_A &gt; 0)</span>
+          </div>
         </div>
 
         <div class="ppj-section hidden" id="ppjDeltaBox">
-          <h3>So sánh tiết kiệm (B so với A · cùng đề bài)</h3>
+          <h3>So sánh tiết kiệm (B so với A, cùng đề bài)</h3>
           <div class="table-wrap">
             <table class="data">
               <tbody id="ppjDeltaBody"></tbody>
@@ -347,7 +432,10 @@
         </div>
 
         <div class="notice neutral">
-          <strong>Giả định chưa mô hình hóa:</strong> Canh sợi (grainline), tuyết vải (nap/chiều ánh sáng), đối sọc/caro, độ co rút sau giặt, nối đầu cây vải, lỗi dệt, chi phí nhân công trải/cắt và khấu hao máy. Số liệu chỉ phục vụ ước tính sơ bộ khi trao đổi nghiệp vụ.
+          <svg class="notice-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5h10M3 8h10M3 11.5h6.5"/></svg>
+          <div>
+            <strong>Giả định chưa mô hình hóa:</strong> Canh sợi (grainline), tuyết vải (nap/chiều ánh sáng), đối sọc/caro, độ co rút sau giặt, nối đầu cây vải, lỗi dệt, chi phí nhân công trải/cắt và khấu hao máy. Số liệu chỉ phục vụ ước tính sơ bộ khi trao đổi nghiệp vụ.
+          </div>
         </div>
       </div>
     </section>
