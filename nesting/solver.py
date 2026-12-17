@@ -505,11 +505,12 @@ def used_length(full, res):
 #     chạy Kaggle 100 s: 5 nhánh trên 60 ca dev3 + 150 ca holdout3 + 152 ca holdout2; 0 lỗi, 0 quá giờ).
 #   - Giữ nguyên `n_container_samples=50` mặc định của sparrow (loại `n_cont=30` do overfit dev3 khi xác nhận holdout3)
 #     và thu hồi đầy đủ ~1,6s thời gian spyrrow nhờ tiền xử lý nhanh có rào cản an toàn + khởi động song song tiến trình validator.
-# Tái lập C2.1:               --override '{"sp_sym_dedup": false, "sp_slp_rescue": false}'
+# Tái lập C2.1:               --override '{"sp_sym_dedup": false, "sp_slp_rescue": false, "geo_hybrid": false}'
 # Tái lập C1 (raster+inc+rr): --override '{"engine": "raster"}'
 # Tái lập B0-fixed:           --override '{"engine": "raster", "inc": false, "rr": false}'
 DEFAULT_CFG = {
     "engine": "sparrow",
+    "geo_hybrid": None,  # None = tự động bật khi engine == "sparrow"; False = tắt hẳn; True = ép bật
     "sp_orient": "mrr4",
     "sp_sep": 1.005,
     "sp_wall_reclaim": True,
@@ -765,13 +766,73 @@ def _available_cpus():
     return avail
 
 
+def _safe_workers(workers, cap, default_val):
+    """Chuẩn hóa tham số `workers` an toàn (H3): từ chối bool/NaN/Inf/chuỗi bẩn -> rơi về `default_val`,
+    sau đó kẹp cứng vào `[1, min(cap, avail)]`."""
+    avail = _available_cpus()
+    hi = max(1, min(int(cap), avail))
+    if workers is None or isinstance(workers, bool) or type(workers).__name__ in ("bool", "bool_"):
+        return max(1, min(int(default_val), hi))
+    try:
+        if isinstance(workers, float):
+            if not math.isfinite(workers):
+                return max(1, min(int(default_val), hi))
+            w_int = int(workers)
+        else:
+            w_int = int(workers)
+    except (TypeError, ValueError, OverflowError):
+        return max(1, min(int(default_val), hi))
+    return max(1, min(w_int, hi))
+
+
 def _default_sp_workers(workers):
     avail = _available_cpus()
     if "sp_workers" in CFG_OVERRIDE and CFG_OVERRIDE["sp_workers"] is not None:
-        return max(1, min(int(CFG_OVERRIDE["sp_workers"]), avail, 16))
+        return _safe_workers(CFG_OVERRIDE["sp_workers"], 16, min(8, avail))
     if workers is not None:
-        return max(1, min(int(workers), avail, 16))
+        return _safe_workers(workers, 16, min(8, avail))
     return max(1, min(8, avail))
+
+
+def _safe_count_sets(out):
+    """Đếm số bộ an toàn (bắt cả MemoryError -> 0 để dùng trong nhánh telemetry/cleanup không làm rớt incumbent)."""
+    try:
+        return _count_sets_in_out(out)
+    except MemoryError:
+        return 0
+
+
+def _write_hmac_ckpt_atomic(ckpt_path, ckpt_key, raw_json, new_n=None):
+    """Ghi nguyên tử checkpoint HMAC-SHA256 đúng định dạng `<hex_sig>\\n<raw_json>` bằng chế độ nhị phân `"wb"`
+    (H2: không bị Windows đổi `\\n` thành `\\r\\n` làm hỏng HMAC; không bao giờ ghi đè checkpoint đĩa mạnh hơn
+    hoặc khi đọc checkpoint đĩa gặp lỗi I/O thoáng qua)."""
+    if not ckpt_path or not ckpt_key or not raw_json:
+        return False
+    if new_n is not None:
+        try:
+            import sparrow_engine as _sp_ck
+            disk_n = _sp_ck._disk_ckpt_n(ckpt_path, ckpt_key=ckpt_key)
+            if disk_n is None or int(new_n) <= int(disk_n):
+                return False
+        except Exception:
+            return False
+    tmp_p = f"{ckpt_path}.geo.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        payload_b = raw_json.encode("utf-8")
+        sig_b = hmac.new(str(ckpt_key).encode("utf-8"), payload_b, hashlib.sha256).hexdigest().encode("ascii")
+        with open(tmp_p, "wb") as f:
+            f.write(sig_b)
+            f.write(b"\n")
+            f.write(payload_b)
+            f.flush()
+        os.replace(tmp_p, ckpt_path)
+        return True
+    except Exception:
+        try:
+            os.remove(tmp_p)
+        except OSError:
+            pass
+        return False
 
 
 _STDERR_Q = None
@@ -925,8 +986,29 @@ def _sparrow_deadlines(t0, time_limit, reserve, hard, eff_reserve, dump_allowanc
     return sp_hard_dl, sp_join_dl, sp_rescue_dl, recover_dl
 
 
+def _emit_progress(cb, t0, kind, engine="", n_best=0, n_try=None, w_best_mm=None, detail="", extra=None):
+    """Phát sự kiện tiến độ an toàn ở tiến trình cha (0 chi phí khi `cb is None`; lỗi callback không làm gián đoạn solve)."""
+    if cb is None:
+        return
+    try:
+        from interfaces import ProgressEvent, safe_emit_progress
+        safe_emit_progress(cb, ProgressEvent(
+            kind=kind,
+            elapsed_s=max(0.0, time.monotonic() - t0),
+            engine=engine,
+            n_best=int(n_best),
+            n_try=n_try,
+            w_best_mm=w_best_mm,
+            detail=detail,
+            extra=extra or {},
+        ))
+    except Exception:
+        pass
+
+
 def _solve_sparrow(inp, hard, verbose, workers=None, fallback_box=None, ckpt_path=None, ckpt_key=None,
-                   recover_deadline=None, sp_hard_override=None, sp_join_override=None, sp_rescue_override=None):
+                   recover_deadline=None, sp_hard_override=None, sp_join_override=None, sp_rescue_override=None,
+                   progress_cb=None, n_floor=0, t_origin=None):
     """E15–C3.1: engine sparrow; None nếu thiếu spyrrow / lỗi khởi tạo / không ra lời giải (khi đó solve() chạy đường cũ)."""
     log = {}
     out = None
@@ -989,21 +1071,24 @@ def _solve_sparrow(inp, hard, verbose, workers=None, fallback_box=None, ckpt_pat
             ckpt_path=ckpt_path,
             ckpt_key=ckpt_key,
             rescue_deadline=sp_rescue_dl,
+            progress_cb=progress_cb,
+            n_floor=n_floor,
+            t_origin=t_origin,
         )
     except Exception as e:
         _safe_stderr(f"sparrow lỗi: {type(e).__name__}: {e}")
         out = None
     finally:
-        # Luôn trích `_verified_json` & `_fallback_out` kể cả khi `ladder()` ném ngoại lệ (H2)
+        # Luôn trích `_verified_json` & `_fallback_out` kể cả khi `ladder()` ném ngoại lệ (H2/L6)
         fb_out = log.pop("_fallback_out", None)
         v_json = log.pop("_verified_json", None)
         v_json_n = int(log.pop("_verified_json_n", 0) or 0)
         if fallback_box is not None:
-            if fb_out is not None:
-                fallback_box["out"] = fb_out
             if v_json is not None and v_json_n >= int(fallback_box.get("verified_json_n") or 0):
                 fallback_box["verified_json"] = v_json
                 fallback_box["verified_json_n"] = v_json_n
+            if fb_out is not None and _safe_count_sets(fb_out) >= _safe_count_sets(fallback_box.get("out")):
+                fallback_box["out"] = fb_out
     # H1: xếp hạng THỐNG NHẤT mọi nguồn hợp lệ (`out`, `fb_out`, `verified_json`) kể cả khi `out` không rỗng
     # (vd `ladder` trả 12 bộ nhưng `val_overtime` vừa kiểm xong 13 bộ trong `verified_json` -> public `solve()` phải trả 13!).
     try:
@@ -1049,7 +1134,7 @@ def _solve_sparrow(inp, hard, verbose, workers=None, fallback_box=None, ckpt_pat
             if ck_n_l is None:
                 return None, None, None
             parsed_l = None
-            if int(ck_n_l) > best_n and ck_p_l:
+            if int(ck_n_l) > max(best_n, n_floor) and ck_p_l:
                 from validator import load_json_strict
                 parsed_l = load_json_strict(ck_p_l)
             return int(ck_n_l), ck_p_l, parsed_l
@@ -1059,14 +1144,15 @@ def _solve_sparrow(inp, hard, verbose, workers=None, fallback_box=None, ckpt_pat
             ckpt_io_err = True
         else:
             ckpt_n_disk, ck_payload, parsed_ck = res_rec
-            if ckpt_n_disk > best_n and ck_payload:
+            if ckpt_n_disk > max(best_n, n_floor) and ck_payload:
                 if isinstance(parsed_ck, dict) and parsed_ck.get("placements"):
                     best_cand = parsed_ck
                     best_n = ckpt_n_disk
                     if fallback_box is not None and ckpt_n_disk >= int(fallback_box.get("verified_json_n") or 0):
                         fallback_box["verified_json"] = ck_payload
                         fallback_box["verified_json_n"] = ckpt_n_disk
-                        fallback_box["out"] = parsed_ck
+                        if _safe_count_sets(parsed_ck) >= _safe_count_sets(fallback_box.get("out")):
+                            fallback_box["out"] = parsed_ck
                 else:
                     ckpt_io_err = True
     if fallback_box is not None:
@@ -1076,6 +1162,11 @@ def _solve_sparrow(inp, hard, verbose, workers=None, fallback_box=None, ckpt_pat
         fallback_box["returned_n"] = best_n
     out = best_cand
     if out is None:
+        if verbose and log:
+            try:
+                _safe_stderr("sparrow_skip=" + json.dumps(log))
+            except Exception as le:
+                _safe_stderr(f"sparrow log lỗi: {type(le).__name__}: {le}")
         return None
     if verbose:
         try:
@@ -1086,9 +1177,10 @@ def _solve_sparrow(inp, hard, verbose, workers=None, fallback_box=None, ckpt_pat
 
 
 def solve(inp, time_limit=100.0, verbose=False, workers=None, t_start=None, reserve=3.0, _fallback_box=None,
-          _ckpt_path=None, _ckpt_key=None):
+          _ckpt_path=None, _ckpt_key=None, progress_cb=None):
     """time_limit là ngân sách end-to-end tính từ t_start (đồng hồ monotonic; mặc định: lúc gọi solve).
-    reserve: giây dành cho kiểm lời giải + ghi file sau khi dừng tìm kiếm (mặc định 3,0 s, thu hẹp cho test ngắn)."""
+    reserve: giây dành cho kiểm lời giải + ghi file sau khi dừng tìm kiếm (mặc định 3,0 s, thu hẹp cho test ngắn).
+    progress_cb: callback tùy chọn nhận `interfaces.ProgressEvent` từ tiến trình cha (mặc định None = 0 chi phí)."""
     t0 = time.monotonic() if t_start is None else t_start
     # H3: bảo đảm cửa sổ kiểm định (`sel_dl - hard`) và cửa sổ xuất bản (`dump_allowance`) LUÔN dương kể cả ở ngân sách rất ngắn (<= 2s).
     eff_reserve = max(0.0, min(float(reserve), max(0.5, 0.25 * float(time_limit))))
@@ -1097,6 +1189,95 @@ def solve(inp, time_limit=100.0, verbose=False, workers=None, t_start=None, rese
     deadline = hard - min(1.0, max(0.2, 0.25 * max(0.0, hard - t0)))  # worker dừng mềm sớm hơn để kịp gửi kết quả
     dump_allowance = min(0.5, 0.25 * eff_reserve)
     fb = _fallback_box if _fallback_box is not None else {}
+    # M4: bọc progress_cb bằng lớp kẹp đơn điệu (elapsed_s, n_best) tại tiến trình cha
+    eff_cb = progress_cb
+    if progress_cb is not None:
+        from dataclasses import replace as _dc_replace
+        _mono_state = [0.0, 0]
+        _raw_cb = progress_cb
+
+        def _mono_cb(ev):
+            el = float(getattr(ev, "elapsed_s", 0.0))
+            if not math.isfinite(el) or el < _mono_state[0]:
+                el = _mono_state[0]
+            else:
+                _mono_state[0] = el
+            nb = int(getattr(ev, "n_best", 0))
+            if nb < _mono_state[1]:
+                nb = _mono_state[1]
+            else:
+                _mono_state[1] = nb
+            _raw_cb(_dc_replace(ev, elapsed_s=el, n_best=nb))
+
+        eff_cb = _mono_cb
+
+    _emit_progress(eff_cb, t0, "job_started", detail=f"time_limit={float(time_limit):.1f}s")
+
+    # Pillar 2: nhánh giải tích hình học thuần túy cho ca đơn loại có cấu trúc (hình tròn đồng nhất,
+    # hình chữ nhật đồng nhất, đa giác sát biên exact-fit). Thoát trong < 0,05 ms trên mọi bài toán đa mảnh (1000/1000 file train).
+    # H1: `geo_hybrid=None` (mặc định) chỉ bật khi `engine == "sparrow"` để không phá các lệnh tái lập C1/B0-fixed.
+    # C1: chạy qua `try_solve_bounded` (cô lập subprocess kill cứng cho đầu vào lớn/nhiều đỉnh) để không bao giờ xuyên `hard`.
+    geo_out = None
+    geo_raw_json = None
+    geo_n = 0
+    geo_engine = ""
+    _geo_cfg = CFG_OVERRIDE.get("geo_hybrid", None)
+    _geo_enabled = (CFG_OVERRIDE.get("engine") == "sparrow") if _geo_cfg is None else bool(_geo_cfg)
+    if (
+        _geo_enabled
+        and isinstance(inp, dict)
+        and isinstance(inp.get("pieces"), list)
+        and len(inp["pieces"]) == 1
+        and hard > time.monotonic()
+    ):
+        try:
+            import geometric_solver
+            now_g = time.monotonic()
+            rem_g = max(0.0, hard - now_g)
+            if geometric_solver.is_fast_inprocess_safe(inp):
+                geo_dl = min(hard - 0.05, now_g + min(0.8, 0.25 * rem_g))
+            else:
+                geo_dl = min(hard - 0.15, now_g + min(5.0, 0.80 * rem_g))
+            geo_res = geometric_solver.try_solve_bounded(inp, deadline=geo_dl) if geo_dl > now_g else None
+            if geo_res is not None and geo_res.get("n_strict", 0) > 0:
+                geo_out = geo_res["out"]
+                geo_n = int(geo_res["n_strict"])
+                geo_engine = f"geometric:{geo_res['family']}"
+                # C1: lượng tử hóa, xác minh & serialize đã xong trong `try_solve_bounded` -> lưu ngay `verified_json` + HMAC ckpt
+                geo_raw_json = geo_res.get("raw_json") or json.dumps(geo_out, separators=(",", ":"), allow_nan=False)
+                prev_vj_n = int(fb.get("verified_json_n") or 0)
+                if geo_n >= prev_vj_n:
+                    fb["verified_json"] = geo_raw_json
+                    fb["verified_json_n"] = geo_n
+                    fb["engine_used"] = geo_engine
+                if geo_n >= _safe_count_sets(fb.get("out")):
+                    fb["out"] = geo_out
+                fb["returned_n"] = max(int(fb.get("returned_n") or 0), geo_n)
+                is_geo_final = bool(geo_res.get("proven_optimal") or geo_res.get("hit_cap"))
+                # M2: nếu sắp trả ngay, `fb["verified_json"]` đã có trong RAM cho `dump()` (không chặn đĩa);
+                # chỉ ghi checkpoint HMAC đĩa (có hạn cứng `_call_bounded`) khi tiếp tục chạy Sparrow/C1 phía sau.
+                if (not is_geo_final) and _ckpt_path and _ckpt_key and (hard - time.monotonic()) > 0.05:
+                    ck_dl = min(hard, time.monotonic() + 0.25)
+                    _call_bounded(lambda: _write_hmac_ckpt_atomic(_ckpt_path, _ckpt_key, geo_raw_json, new_n=geo_n), ck_dl)
+                _emit_progress(eff_cb, t0, "engine_selected", engine=geo_engine, n_best=geo_n,
+                               detail=f"family={geo_res['family']}")
+                _emit_progress(eff_cb, t0, "incumbent_validated", engine=geo_engine, n_best=geo_n,
+                               detail=("proven_optimal" if geo_res.get("proven_optimal") else ("hit_cap" if geo_res.get("hit_cap") else "floor")))
+                if is_geo_final:
+                    if verbose:
+                        _safe_stderr("geometric=" + json.dumps({
+                            "family": geo_res["family"], "n": geo_n,
+                            "proven_optimal": bool(geo_res.get("proven_optimal")),
+                            "hit_cap": bool(geo_res.get("hit_cap")),
+                            "t": round(time.monotonic() - t0, 3),
+                        }))
+                    _emit_progress(eff_cb, t0, "job_completed", engine=geo_engine, n_best=geo_n)
+                    return geo_out
+        except Exception:
+            geo_out = None
+            geo_raw_json = None
+            geo_n = 0
+
     # C1 + H1: tự cấp checkpoint HMAC tạm cho lời gọi public `solve()`, dọn sạch trong `finally`,
     # và tuyệt đối KHÔNG đặt `return` bên trong `finally:` để không ghi đè incumbent hợp lệ!
     if CFG_OVERRIDE.get("engine") == "sparrow":  # E15–C3.1
@@ -1114,6 +1295,7 @@ def solve(inp, time_limit=100.0, verbose=False, workers=None, t_start=None, rese
                 inp, hard, verbose, workers=workers, fallback_box=fb,
                 ckpt_path=eff_ckpt_path, ckpt_key=eff_ckpt_key, recover_deadline=recover_dl,
                 sp_hard_override=sp_hard_dl, sp_join_override=sp_join_dl, sp_rescue_override=sp_rescue_dl,
+                progress_cb=eff_cb, n_floor=geo_n, t_origin=t0,
             )
         finally:
             if own_ckpt and eff_ckpt_path:
@@ -1122,7 +1304,7 @@ def solve(inp, time_limit=100.0, verbose=False, workers=None, t_start=None, rese
                 safe_del_own = (
                     bool(fb.get("ckpt_checked", False))
                     and not fb.get("ckpt_io_err", False)
-                    and int(fb.get("returned_n", 0) or 0) >= int(fb.get("ckpt_n_disk", 0) or 0)
+                    and max(int(fb.get("returned_n", 0) or 0), geo_n) >= int(fb.get("ckpt_n_disk", 0) or 0)
                 )
                 if safe_del_own:
                     try:
@@ -1135,11 +1317,37 @@ def solve(inp, time_limit=100.0, verbose=False, workers=None, t_start=None, rese
                         f"ret={fb.get('returned_n', 0)}, ckpt={fb.get('ckpt_n_disk')}, io_err={fb.get('ckpt_io_err')})"
                     )
         if out is not None:
+            sp_n = _safe_count_sets(out)
+            if geo_out is not None and geo_n > sp_n:
+                fb["out"] = geo_out
+                if geo_raw_json and geo_n >= int(fb.get("verified_json_n") or 0):
+                    fb["verified_json"] = geo_raw_json
+                    fb["verified_json_n"] = geo_n
+                fb["returned_n"] = max(int(fb.get("returned_n") or 0), geo_n)
+                fb["engine_used"] = geo_engine
+                _emit_progress(eff_cb, t0, "job_completed", engine=geo_engine, n_best=geo_n)
+                return geo_out
+            fb["returned_n"] = max(int(fb.get("returned_n") or 0), sp_n)
+            fb["engine_used"] = "sparrow:c3.1"
+            _emit_progress(eff_cb, t0, "job_completed", engine="sparrow:c3.1", n_best=sp_n)
             return out
-        if hard - time.monotonic() < 2.0:  # không đủ thời gian khởi động pool dự phòng -> trả rỗng an toàn đúng hạn
+        if hard - time.monotonic() < 2.0:  # không đủ thời gian khởi động pool dự phòng -> trả sàn hình học nếu có hoặc rỗng
+            if geo_out is not None:
+                fb["out"] = geo_out
+                if geo_raw_json and geo_n >= int(fb.get("verified_json_n") or 0):
+                    fb["verified_json"] = geo_raw_json
+                    fb["verified_json_n"] = geo_n
+                fb["returned_n"] = max(int(fb.get("returned_n") or 0), geo_n)
+                fb["engine_used"] = geo_engine
+                _emit_progress(eff_cb, t0, "job_completed", engine=geo_engine, n_best=geo_n)
+                return geo_out
+            fb["engine_used"] = "none"
+            _emit_progress(eff_cb, t0, "job_completed", engine="none", n_best=0)
             return {"placements": []}
-    if workers is None:
-        workers = max(1, min(12, _available_cpus() // 2))
+    avail_c1 = _available_cpus()
+    workers = _safe_workers(workers, 12, max(1, avail_c1 // 2))
+    pre_c1_n = max(geo_n, int(fb.get("verified_json_n") or 0))
+    _emit_progress(eff_cb, t0, "engine_selected", engine="raster:c1", n_best=pre_c1_n, detail=f"workers={workers}")
     results, log = [], []
     # Mọi nhánh C1 (kể cả workers=1) đều chạy cô lập qua tiến trình con + Pipe không chặn + kill cứng tại `hard` (H4)
     for v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
@@ -1327,6 +1535,27 @@ def solve(inp, time_limit=100.0, verbose=False, workers=None, t_start=None, rese
             _safe_stderr(f"n={rep['n_strict']} all={ns} greedy->final={gi} t={time.monotonic() - t0:.1f}s {'; '.join(log)}")
         except Exception as le:
             _safe_stderr(f"diag log lỗi: {type(le).__name__}: {le}")
+    c1_n = int(rep.get("n_strict") or 0) if rep.get("valid") else 0
+    cur_out_n = max(c1_n, _safe_count_sets(out))
+    c1_improved = c1_n > 0 and c1_n > pre_c1_n
+    # L4: giữ `geo_out` khi hòa điểm với C1 để `solve()`, `fb["verified_json"]`, `fb["engine_used"]` và CLI `dump()` đồng nhất 100%
+    if geo_out is not None and (geo_n > cur_out_n or (geo_n == cur_out_n and not c1_improved)):
+        fb["out"] = geo_out
+        if geo_raw_json and geo_n >= int(fb.get("verified_json_n") or 0):
+            fb["verified_json"] = geo_raw_json
+            fb["verified_json_n"] = geo_n
+        fb["returned_n"] = max(int(fb.get("returned_n") or 0), geo_n)
+        fb["engine_used"] = geo_engine
+        _emit_progress(eff_cb, t0, "job_completed", engine=geo_engine, n_best=geo_n)
+        return geo_out
+    fb["returned_n"] = max(int(fb.get("returned_n") or 0), cur_out_n)
+    if c1_improved or (c1_n > 0 and c1_n == cur_out_n and not fb.get("engine_used")):
+        fb["engine_used"] = "raster:c1"
+    elif not fb.get("engine_used"):
+        fb["engine_used"] = "raster:c1" if cur_out_n > 0 else "none"
+    if c1_improved:
+        _emit_progress(eff_cb, t0, "incumbent_validated", engine=fb["engine_used"], n_best=c1_n, detail="raster:c1")
+    _emit_progress(eff_cb, t0, "job_completed", engine=fb["engine_used"], n_best=cur_out_n)
     return out
 
 

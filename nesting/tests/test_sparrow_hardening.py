@@ -202,7 +202,7 @@ def test_cli_sparrow_oblique_only_piece(tmp_path):
 def test_cli_sparrow_circle_r750_fast_fallback_to_c1(tmp_path):
     """Hình tròn r=750 (vừa khít W=1500): sparrow phát hiện ngay và nhường C1 đặt >= 3 bộ hợp lệ."""
     inp = {"L": 6000, "W": 1500, "pieces": [{"id": "C750", "quantity": 1, "radius": 750}]}
-    out, wall, err = _run_cli(tmp_path, inp, 20, {"engine": "sparrow"})
+    out, wall, err = _run_cli(tmp_path, inp, 20, {"engine": "sparrow", "geo_hybrid": False})
     rep = check(inp, out)
     assert rep["valid"] and rep["n_strict"] >= 3, (rep["n_strict"], err[-1000:])
     assert "oversized_circle_for_64gon" in err

@@ -525,6 +525,7 @@ def test_solver_sp_slp_rescue_false_with_none_opts_zero_regression(tmp_path):
     try:
         solver.CFG_OVERRIDE.update({
             "engine": "sparrow",
+            "geo_hybrid": False,
             "sp_slp_rescue": False,
             "sp_slp_max_margin": None,
             "sp_slp_max_s": None,

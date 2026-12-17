@@ -1677,7 +1677,7 @@ def _validator_proc(inp, req_r, res_w, ckpt_path=None, ckpt_key=None):
 class _BoundedValidator:
     """Client tới tiến trình cô lập (tiền xử lý + kiểm định) với hạn cứng tuyệt đối: quá hạn là kill ngay."""
 
-    def __init__(self, ctx, inp, ckpt_path=None, ckpt_key=None):
+    def __init__(self, ctx, inp, ckpt_path=None, ckpt_key=None, init_ckpt_n=0):
         self._ctx = ctx
         self._inp = inp
         self._ckpt_path = ckpt_path
@@ -1687,12 +1687,13 @@ class _BoundedValidator:
         self._res_r = None
         self._req_id = 0
         self._ready = False
-        self._ckpt_n = 0
+        self._init_ckpt_n = max(0, int(init_ckpt_n or 0))
+        self._ckpt_n = self._init_ckpt_n
         self._slp_warmed = False
 
-    def reset_ckpt_floor(self):
-        """Dùng cho harness E21 khi tái sử dụng tiến trình kiểm định giữa các nhánh ở cùng `n_target`."""
-        self._ckpt_n = 0
+    def reset_ckpt_floor(self, floor=None):
+        """Dùng cho harness E21 khi tái sử dụng tiến trình kiểm định giữa các nhánh ở cùng `n_target` (L4: giữ `init_ckpt_n`)."""
+        self._ckpt_n = self._init_ckpt_n if floor is None else max(0, int(floor))
 
     def warmup_slp(self):
         """Gửi lệnh nạp trước `slp_rescue` (scipy/HiGHS) phi-chặn trong lúc tiến trình con `sparrow` đang chạy."""
@@ -1960,7 +1961,7 @@ def _update_wmin(wmin, n, w_val, t_rel, wmin_raw=None):
 
 def _try_n(ctx, inp, spec, n, step_deadline, t0, workers, sep, seed, orient, opts, trace, wmin,
            attempts=None, hard_join_deadline=None, wmin_raw=None, strict_deadline=False, val_client=None,
-           ckpt_path=None, verified_json_box=None, near_miss_box=None):
+           ckpt_path=None, verified_json_box=None, near_miss_box=None, on_w_update=None):
     """Chạy 1 tiến trình con sparrow cho đúng số bộ n tới step_deadline (đồng hồ monotonic).
     Kiểm định strict chạy qua `_BoundedValidator` cô lập có thể kill cứng đúng `val_cutoff`, bảo đảm
     KHÔNG bao giờ xuyên hạn cứng hay ăn vào ngân sách `reserve`.
@@ -2167,6 +2168,11 @@ def _try_n(ctx, inp, spec, n, step_deadline, t0, workers, sep, seed, orient, opt
             if att["min_real_w_raw"] is None or w_val < att["min_real_w_raw"]:
                 att["min_real_w_raw"] = w_val
                 att["min_real_w"] = round(w_val, 2)
+                if on_w_update is not None:
+                    try:
+                        on_w_update(n, w_val)
+                    except Exception:
+                        pass
 
     start_dl = min(step_deadline, hard_join_deadline) if hard_join_deadline is not None else step_deadline
     try:
@@ -2882,10 +2888,38 @@ def _norm_status(st):
 
 
 def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, orient="mrr4", opts=None,
-           hard_deadline=None, join_deadline=None, ckpt_path=None, ckpt_key=None, rescue_deadline=None):
+           hard_deadline=None, join_deadline=None, ckpt_path=None, ckpt_key=None, rescue_deadline=None,
+           progress_cb=None, n_floor=0, t_origin=None):
     t0 = time.monotonic()
+    t_ev0 = t0 if t_origin is None else t_origin
     deadline = hard_deadline if hard_deadline is not None else (t0 + float(budget))
     import spyrrow  # noqa: F401 — fail sớm trong ~1 ms nếu thiếu thư viện để nhường trọn ngân sách cho C1
+
+    n_floor_i = max(0, int(n_floor or 0))
+    _last_front_emit = [-1e9]
+
+    def _emit_sp(kind, n_best=0, n_try=None, w_best_mm=None, detail="", extra=None, throttle_s=0.0):
+        if progress_cb is None:
+            return
+        now_e = time.monotonic()
+        if throttle_s > 0.0 and (now_e - _last_front_emit[0]) < throttle_s:
+            return
+        if throttle_s > 0.0:
+            _last_front_emit[0] = now_e
+        try:
+            from interfaces import ProgressEvent, safe_emit_progress
+            safe_emit_progress(progress_cb, ProgressEvent(
+                kind=kind,
+                elapsed_s=max(0.0, now_e - t_ev0),
+                engine="sparrow:c3.1",
+                n_best=max(int(n_best), n_floor_i),
+                n_try=n_try,
+                w_best_mm=w_best_mm,
+                detail=detail,
+                extra=extra or {},
+            ))
+        except Exception:
+            pass
 
     L = float(inp["L"])
     per_set = sum(int(p["quantity"]) for p in inp["pieces"])
@@ -2930,9 +2964,14 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
                         acc += x1 * y2 - x2 * y1
                     a_set_fast += q_i * abs(acc) * 0.5
         if a_set_fast > 0.0:
-            ub_fast = int(math.floor((L * float(inp["W"])) / a_set_fast))
+            ratio_fast = (L * float(inp["W"])) / a_set_fast
+            if not math.isfinite(ratio_fast):
+                if log is not None:
+                    log.update(skipped="too_many_items_fast(overflow)")
+                return None
+            ub_fast = int(math.floor(ratio_fast))
             max_n_fast = MAX_ITEMS // per_set
-            if ub_fast > 0 and max_n_fast < max(1, int(0.25 * ub_fast)):
+            if ub_fast > 0 and max_n_fast < max(1, ub_fast // 4):
                 if log is not None:
                     log.update(ub=ub_fast, skipped=f"too_many_items_fast(max_n={max_n_fast} < 0.25*ub={ub_fast})")
                 return None
@@ -2953,7 +2992,7 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
     verified_json_box = {}
     ub_infl_est = None
     spec = None
-    val_client = _BoundedValidator(ctx, inp, ckpt_path=ckpt_path, ckpt_key=ckpt_key) if (_try_n is _TRY_N_ORIG) else None
+    val_client = _BoundedValidator(ctx, inp, ckpt_path=ckpt_path, ckpt_key=ckpt_key, init_ckpt_n=n_floor_i) if (_try_n is _TRY_N_ORIG) else None
 
     try:
         # C3.1: với đầu vào chuẩn an toàn (`_is_fast_prep_safe`: <= 1000 tổng đỉnh, <= 256 đỉnh/mảnh, <= 64 mảnh,
@@ -3024,15 +3063,26 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
             if log is not None:
                 log.update(ub=ub, trace=trace, attempts=attempts, t=round(time.monotonic() - t0, 2), skipped="ub=0")
             return None
-        # Tách khỏi start_frac (C2.1): luôn so trần MAX_ITEMS với mốc cố định 0.5*ub để không dịch ngưỡng nhường C1
-        if max_n < 1 or max_n < max(1, int(0.5 * ub)):
+        # Tách khỏi start_frac (C2.1): luôn so trần MAX_ITEMS với mốc cố định ub // 2 (L1: tránh OverflowError khi ub > 1e308)
+        half_ub = ub // 2
+        if max_n < 1 or max_n < max(1, half_ub):
             if log is not None:
-                log.update(ub=ub, max_n=max_n, skipped=f"max_n={max_n} < 0.5*ub ({int(0.5 * ub)}*{per_set} > {MAX_ITEMS})")
+                log.update(ub=ub, max_n=max_n, skipped=f"max_n={max_n} < 0.5*ub ({half_ub}*{per_set} > {MAX_ITEMS})")
             return None
+        # L5: kiểm tra `n_floor_i` TRƯỚC khi phát `engine_selected` để không phát sự kiện khi Sparrow bỏ qua 0 lượt
+        if n_floor_i >= max_n or n_floor_i >= ub:
+            if log is not None:
+                log.update(ub=ub, skipped=f"n_floor_at_or_above_limit(floor={n_floor_i},max_n={max_n},ub={ub})",
+                           t=round(time.monotonic() - t0, 2))
+            return None
+
+        _emit_sp("engine_selected", n_best=0, detail=f"workers={workers} orient={eff_orient} ub={ub}",
+                 extra={"workers": int(workers), "orient": str(eff_orient), "ub": int(ub)})
 
         def _safe_try(n_val, step_dl, step_opts, nm_box=None):
             nonlocal attempt_id
             attempt_id += 1
+            _emit_sp("attempt_started", n_best=lo, n_try=int(n_val), detail=f"orient={eff_orient}")
             step_seed = _attempt_seed(seed, attempt_id, n_val, eff_orient)
             try:
                 # Gọi giữ đúng 13 tham số vị trí cho tương thích monkeypatch trong test cũ
@@ -3052,11 +3102,18 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
                             return st_p, None, None, str(p_err2)
                         prepped_cache[ckey] = prep2
                     run_opts = dict(step_opts, _prepped=prepped_cache[ckey])
+                    _on_w = (
+                        (lambda nv, wv: _emit_sp(
+                            "frontier_updated", n_best=lo, n_try=int(nv), w_best_mm=float(wv),
+                            detail=f"over={max(0.0, float(wv) - L):.2f}mm", throttle_s=0.35,
+                        ))
+                        if progress_cb is not None else None
+                    )
                     raw = _try_n(
                         ctx, inp, spec, n_val, step_dl, t0, workers, sep, step_seed,
                         eff_orient, run_opts, trace, wmin, attempts=attempts, hard_join_deadline=hard_join_dl,
                         wmin_raw=wmin_raw, val_client=val_client, verified_json_box=verified_json_box,
-                        near_miss_box=nm_box,
+                        near_miss_box=nm_box, on_w_update=_on_w,
                     )
                 else:
                     raw = _try_n(
@@ -3106,114 +3163,137 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
                     attempts[-1]["slp_rescue"] = {"attempted": False, "rescued": False, "reason": "insufficient_budget"}
                 return None
 
+            w_init_ev = float(near_cand[0]) if near_cand is not None else float((invalid_cand or uneval_cand)[0])
+            _emit_sp("rescue_started", n_best=lo, n_try=int(n_val), w_best_mm=w_init_ev, detail="Trans-SLP/HiGHS")
+            rescue_closed = [False]
+
+            def _close_rescue(nb_val, w_ev, det):
+                if not rescue_closed[0]:
+                    rescue_closed[0] = True
+                    _emit_sp("rescue_finished", n_best=int(nb_val), n_try=int(n_val), w_best_mm=w_ev, detail=det)
+
             last_diag = None
             last_st = None
+            try:
+                # HIGH-R2-1: KHÔNG dùng sub-deadline kill cứng ngắn giữa các giai đoạn (sẽ giết tiến trình kiểm định đang ấm
+                # và làm chết luôn giai đoạn tiếp theo). Toàn bộ 3 giai đoạn dùng chung hạn kill cứng `overall_dl`;
+                # riêng giai đoạn 2 (`invalid_feas`) dùng giới hạn mềm `slp_cap_s` bên trong SLP khi còn `near_clean`!
 
-            # HIGH-R2-1: KHÔNG dùng sub-deadline kill cứng ngắn giữa các giai đoạn (sẽ giết tiến trình kiểm định đang ấm
-            # và làm chết luôn giai đoạn tiếp theo). Toàn bộ 3 giai đoạn dùng chung hạn kill cứng `overall_dl`;
-            # riêng giai đoạn 2 (`invalid_feas`) dùng giới hạn mềm `slp_cap_s` bên trong SLP khi còn `near_clean`!
+                # Ưu tiên 1: kiểm định nhanh ứng viên `feas` chưa kịp đánh giá tại step_deadline
+                if uneval_cand is not None and overall_dl - time.monotonic() >= 0.25:
+                    w_u, placed_u = uneval_cand
+                    v_st, v_valid, v_n, v_out, v_json, v_err = val_client.check(
+                        placed_u, wall_reclaim, overall_dl, expected_n=n_val, allow_respawn=True,
+                    )
+                    if v_valid and v_n == n_val and v_json is not None and n_val > int(verified_json_box.get("n", 0)):
+                        verified_json_box["n"] = n_val
+                        verified_json_box["json"] = v_json
+                    if v_st == "ok" and v_valid and v_n == n_val and v_out is not None:
+                        u_diag = {"attempted": True, "rescued": True, "reason": "uneval_feas_validated", "sx0": round(w_u, 3), "sx1": round(w_u, 3)}
+                        if attempts:
+                            attempts[-1]["slp_rescue"] = u_diag
+                            attempts[-1]["slp_rescue_status"] = "ok"
+                        trace.append((n_val, round(time.monotonic() - t0, 1), round(w_u, 2), "uneval_feas_ok"))
+                        _close_rescue(n_val, w_u, "uneval_feas_ok")
+                        return v_out, w_u
+                    if v_valid and v_n == n_val:
+                        u_diag = {"attempted": True, "rescued": True, "reason": "uneval_feas_overtime_valid", "sx0": round(w_u, 3), "sx1": round(w_u, 3)}
+                        if attempts:
+                            attempts[-1]["slp_rescue"] = u_diag
+                            attempts[-1]["slp_rescue_status"] = v_st
+                        trace.append((n_val, round(time.monotonic() - t0, 1), round(w_u, 2), "uneval_feas_overtime_valid"))
+                        _close_rescue(n_val if v_json is not None else lo, w_u, "uneval_feas_overtime_valid")
+                        return None
+                    u_tag = v_err or ("invalid" if v_st == "ok" else v_st)
+                    last_diag = {"attempted": True, "rescued": False, "reason": f"uneval_feas_{u_tag}", "sx0": round(w_u, 3)}
+                    last_st = v_st
+                    if v_st == "ok" and not v_valid:
+                        if w_u <= L + slp_max_margin and (invalid_cand is None or w_u < float(invalid_cand[0])):
+                            invalid_cand = (w_u, placed_u)
 
-            # Ưu tiên 1: kiểm định nhanh ứng viên `feas` chưa kịp đánh giá tại step_deadline
-            if uneval_cand is not None and overall_dl - time.monotonic() >= 0.25:
-                w_u, placed_u = uneval_cand
-                v_st, v_valid, v_n, v_out, v_json, v_err = val_client.check(
-                    placed_u, wall_reclaim, overall_dl, expected_n=n_val, allow_respawn=True,
-                )
-                if v_valid and v_n == n_val and v_json is not None and n_val > int(verified_json_box.get("n", 0)):
-                    verified_json_box["n"] = n_val
-                    verified_json_box["json"] = v_json
-                if v_st == "ok" and v_valid and v_n == n_val and v_out is not None:
-                    u_diag = {"attempted": True, "rescued": True, "reason": "uneval_feas_validated", "sx0": round(w_u, 3), "sx1": round(w_u, 3)}
-                    if attempts:
-                        attempts[-1]["slp_rescue"] = u_diag
-                        attempts[-1]["slp_rescue_status"] = "ok"
-                    trace.append((n_val, round(time.monotonic() - t0, 1), round(w_u, 2), "uneval_feas_ok"))
-                    return v_out, w_u
-                if v_valid and v_n == n_val:
-                    u_diag = {"attempted": True, "rescued": True, "reason": "uneval_feas_overtime_valid", "sx0": round(w_u, 3), "sx1": round(w_u, 3)}
-                    if attempts:
-                        attempts[-1]["slp_rescue"] = u_diag
-                        attempts[-1]["slp_rescue_status"] = v_st
-                    trace.append((n_val, round(time.monotonic() - t0, 1), round(w_u, 2), "uneval_feas_overtime_valid"))
-                    return None
-                u_tag = v_err or ("invalid" if v_st == "ok" else v_st)
-                last_diag = {"attempted": True, "rescued": False, "reason": f"uneval_feas_{u_tag}", "sx0": round(w_u, 3)}
-                last_st = v_st
-                if v_st == "ok" and not v_valid:
-                    if w_u <= L + slp_max_margin and (invalid_cand is None or w_u < float(invalid_cand[0])):
-                        invalid_cand = (w_u, placed_u)
+                # Ưu tiên 2: sửa vi phạm vi mô trên `invalid_feas` với giới hạn mềm theo `slp_avail` thực (HIGH-R3-2)
+                # khi còn `near_clean` (nhường >= 75% `slp_avail` cho giai đoạn 3 và giữ tiến trình kiểm định sống + ấm!)
+                if invalid_cand is not None and overall_dl - time.monotonic() >= 0.25:
+                    w_inv, placed_inv = invalid_cand
+                    soft_cap = 0.45 if near_cand is not None else None
+                    soft_frac = 0.25 if near_cand is not None else None
+                    r_st, r_valid, r_n, r_out, r_json, r_diag, _r_err = val_client.rescue(
+                        placed_inv, overall_dl, expected_n=n_val, max_margin=slp_max_margin,
+                        slp_cap_s=soft_cap, slp_cap_frac=soft_frac,
+                    )
+                    last_diag, last_st = r_diag, r_st
+                    if r_valid and r_n == n_val and r_json is not None and n_val > int(verified_json_box.get("n", 0)):
+                        verified_json_box["n"] = n_val
+                        verified_json_box["json"] = r_json
+                    if r_st == "ok" and r_valid and r_n == n_val and r_out is not None:
+                        r_w = float((r_diag or {}).get("sx1") or L)
+                        if attempts:
+                            attempts[-1]["slp_rescue"] = r_diag
+                            attempts[-1]["slp_rescue_status"] = r_st
+                        trace.append((n_val, round(time.monotonic() - t0, 1), round(r_w, 2), "slp_rescue_repair_ok"))
+                        _close_rescue(n_val, r_w, "slp_rescue_repair_ok")
+                        return r_out, r_w
+                    if r_valid and r_n == n_val:
+                        if attempts:
+                            attempts[-1]["slp_rescue"] = dict(r_diag or {}, reason="slp_rescue_overtime_valid")
+                            attempts[-1]["slp_rescue_status"] = r_st
+                        trace.append((n_val, round(time.monotonic() - t0, 1), round(w_inv, 2), "slp_rescue_overtime_valid"))
+                        _close_rescue(n_val if r_json is not None else lo, w_inv, "slp_rescue_overtime_valid")
+                        return None
 
-            # Ưu tiên 2: sửa vi phạm vi mô trên `invalid_feas` với giới hạn mềm theo `slp_avail` thực (HIGH-R3-2)
-            # khi còn `near_clean` (nhường >= 75% `slp_avail` cho giai đoạn 3 và giữ tiến trình kiểm định sống + ấm!)
-            if invalid_cand is not None and overall_dl - time.monotonic() >= 0.25:
-                w_inv, placed_inv = invalid_cand
-                soft_cap = 0.45 if near_cand is not None else None
-                soft_frac = 0.25 if near_cand is not None else None
-                r_st, r_valid, r_n, r_out, r_json, r_diag, _r_err = val_client.rescue(
-                    placed_inv, overall_dl, expected_n=n_val, max_margin=slp_max_margin,
-                    slp_cap_s=soft_cap, slp_cap_frac=soft_frac,
-                )
-                last_diag, last_st = r_diag, r_st
-                if r_valid and r_n == n_val and r_json is not None and n_val > int(verified_json_box.get("n", 0)):
-                    verified_json_box["n"] = n_val
-                    verified_json_box["json"] = r_json
-                if r_st == "ok" and r_valid and r_n == n_val and r_out is not None:
-                    r_w = float((r_diag or {}).get("sx1") or L)
-                    if attempts:
-                        attempts[-1]["slp_rescue"] = r_diag
-                        attempts[-1]["slp_rescue_status"] = r_st
-                    trace.append((n_val, round(time.monotonic() - t0, 1), round(r_w, 2), "slp_rescue_repair_ok"))
-                    return r_out, r_w
-                if r_valid and r_n == n_val:
-                    if attempts:
-                        attempts[-1]["slp_rescue"] = dict(r_diag or {}, reason="slp_rescue_overtime_valid")
-                        attempts[-1]["slp_rescue_status"] = r_st
-                    trace.append((n_val, round(time.monotonic() - t0, 1), round(w_inv, 2), "slp_rescue_overtime_valid"))
-                    return None
+                # Ưu tiên 3: nén ứng viên `near_clean` sạch khoảng cách với toàn bộ phần ngân sách còn lại
+                if near_cand is not None and overall_dl - time.monotonic() >= 0.25:
+                    w_nm, placed_nm = near_cand
+                    r_st, r_valid, r_n, r_out, r_json, r_diag, _r_err = val_client.rescue(
+                        placed_nm, overall_dl, expected_n=n_val, max_margin=slp_max_margin,
+                    )
+                    last_diag, last_st = r_diag, r_st
+                    if r_valid and r_n == n_val and r_json is not None and n_val > int(verified_json_box.get("n", 0)):
+                        verified_json_box["n"] = n_val
+                        verified_json_box["json"] = r_json
+                    if r_st == "ok" and r_valid and r_n == n_val and r_out is not None:
+                        r_w = float((r_diag or {}).get("sx1") or L)
+                        if attempts:
+                            attempts[-1]["slp_rescue"] = r_diag
+                            attempts[-1]["slp_rescue_status"] = r_st
+                        trace.append((n_val, round(time.monotonic() - t0, 1), round(r_w, 2), "slp_rescue_ok"))
+                        _close_rescue(n_val, r_w, "slp_rescue_ok")
+                        return r_out, r_w
+                    if r_valid and r_n == n_val:
+                        # MEDIUM-R2-2 & LOW-R3-2: đồng nhất reason & trace tag `slp_rescue_overtime_valid`
+                        if attempts:
+                            attempts[-1]["slp_rescue"] = dict(r_diag or {}, reason="slp_rescue_overtime_valid")
+                            attempts[-1]["slp_rescue_status"] = r_st
+                        trace.append((n_val, round(time.monotonic() - t0, 1), round(w_nm, 2), "slp_rescue_overtime_valid"))
+                        _close_rescue(n_val if r_json is not None else lo, w_nm, "slp_rescue_overtime_valid")
+                        return None
 
-            # Ưu tiên 3: nén ứng viên `near_clean` sạch khoảng cách với toàn bộ phần ngân sách còn lại
-            if near_cand is not None and overall_dl - time.monotonic() >= 0.25:
-                w_nm, placed_nm = near_cand
-                r_st, r_valid, r_n, r_out, r_json, r_diag, _r_err = val_client.rescue(
-                    placed_nm, overall_dl, expected_n=n_val, max_margin=slp_max_margin,
-                )
-                last_diag, last_st = r_diag, r_st
-                if r_valid and r_n == n_val and r_json is not None and n_val > int(verified_json_box.get("n", 0)):
-                    verified_json_box["n"] = n_val
-                    verified_json_box["json"] = r_json
-                if r_st == "ok" and r_valid and r_n == n_val and r_out is not None:
-                    r_w = float((r_diag or {}).get("sx1") or L)
-                    if attempts:
-                        attempts[-1]["slp_rescue"] = r_diag
-                        attempts[-1]["slp_rescue_status"] = r_st
-                    trace.append((n_val, round(time.monotonic() - t0, 1), round(r_w, 2), "slp_rescue_ok"))
-                    return r_out, r_w
-                if r_valid and r_n == n_val:
-                    # MEDIUM-R2-2 & LOW-R3-2: đồng nhất reason & trace tag `slp_rescue_overtime_valid`
-                    if attempts:
-                        attempts[-1]["slp_rescue"] = dict(r_diag or {}, reason="slp_rescue_overtime_valid")
-                        attempts[-1]["slp_rescue_status"] = r_st
-                    trace.append((n_val, round(time.monotonic() - t0, 1), round(w_nm, 2), "slp_rescue_overtime_valid"))
-                    return None
+                if attempts and last_diag is not None:
+                    attempts[-1]["slp_rescue"] = last_diag
+                    attempts[-1]["slp_rescue_status"] = last_st
+                reason_tag = (last_diag or {}).get("reason") or last_st or "no_candidate"
+                w_log = float(near_cand[0]) if near_cand is not None else float((invalid_cand or uneval_cand)[0])
+                trace.append((n_val, round(time.monotonic() - t0, 1), round(w_log, 2), f"slp_rescue_miss:{str(reason_tag)[:40]}"))
+                _close_rescue(lo, w_log, f"miss:{str(reason_tag)[:40]}")
+                return None
+            finally:
+                _close_rescue(lo, w_init_ev, "rescue_aborted")
 
-            if attempts and last_diag is not None:
-                attempts[-1]["slp_rescue"] = last_diag
-                attempts[-1]["slp_rescue_status"] = last_st
-            reason_tag = (last_diag or {}).get("reason") or last_st or "no_candidate"
-            w_log = float(near_cand[0]) if near_cand is not None else float((invalid_cand or uneval_cand)[0])
-            trace.append((n_val, round(time.monotonic() - t0, 1), round(w_log, 2), f"slp_rescue_miss:{str(reason_tag)[:40]}"))
-            return None
-
-        # --- Pha A: tìm nghiệm hợp lệ đầu tiên lo >= 1 ---
-        n = max(1, min(max_n, int(start_frac * ub)))
-        n_half = max(1, min(max_n, int(0.5 * ub)))
+        # --- Pha A: tìm nghiệm hợp lệ đầu tiên lo >= 1 (nếu đã có `n_floor_i`, bắt đầu từ `n_floor_i + 1`) ---
+        ub_clamped = min(ub, max_n * 4 + 1)
+        n_base = max(1, min(max_n, int(start_frac * ub_clamped)))
+        n = max(n_base, n_floor_i + 1) if n_floor_i > 0 else n_base
+        n_half = max(1, min(max_n, ub // 2))
         probe_ceiling = None
         probe_wmin = None
 
         while lo == 0 and time.monotonic() < deadline - 1.5:
             rem = deadline - time.monotonic()
-            cap = min(rem, max(10.0, probe_cap_frac * rem)) if n > 1 else min(rem, max(12.0, 0.40 * rem))
-            want_nm_a = bool(slp_enabled and n == 1)
+            if n_floor_i > 0 and n == n_floor_i + 1:
+                cap = rem
+            else:
+                cap = min(rem, max(10.0, probe_cap_frac * rem)) if n > 1 else min(rem, max(12.0, 0.40 * rem))
+            want_nm_a = bool(slp_enabled and (n == 1 or (n_floor_i > 0 and n == n_floor_i + 1)))
             probe_opts = dict(
                 opts, ws_free=False, finish_pad=min(float(opts.get("finish_pad", 0.0)), 1.0),
                 slp_rescue=want_nm_a,
@@ -3226,13 +3306,17 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
                 acc_t = (attempts[-1].get("final_received_raw") if attempts else None)
                 t_acc = round(acc_t if acc_t is not None else (time.monotonic() - t0), 3)
                 incumbent = (n, out, w_ok, t_acc, attempt_id)
+                if int(n) > n_floor_i:
+                    _emit_sp("incumbent_validated", n_best=int(n), n_try=int(n), w_best_mm=w_ok, detail="phase_a")
                 break
             if want_nm_a and st in (STATUS_DEADLINE, STATUS_COMPLETED_MISS, STATUS_INVALID):
-                rescued_a = _try_slp_rescue(1, nm_box_a, max(deadline, eff_rescue_dl))
+                rescued_a = _try_slp_rescue(n, nm_box_a, max(deadline, eff_rescue_dl) if n == 1 else eff_rescue_dl)
                 if rescued_a is not None:
                     r_out, r_w = rescued_a
-                    lo, last_w = 1, r_w
-                    incumbent = (1, r_out, r_w, round(time.monotonic() - t0, 3), attempt_id)
+                    lo, last_w = n, r_w
+                    incumbent = (n, r_out, r_w, round(time.monotonic() - t0, 3), attempt_id)
+                    if int(n) > n_floor_i:
+                        _emit_sp("incumbent_validated", n_best=int(n), n_try=int(n), w_best_mm=r_w, detail="slp_rescue")
                     break
             if st == STATUS_NATIVE_ERROR:
                 if eff_orient != "free":
@@ -3253,10 +3337,10 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
                 probe_wmin = wmin_raw.get(n, wmin[n][0]) if n in wmin else None
             elif n == probe_ceiling and n in wmin:
                 probe_wmin = wmin_raw.get(n, wmin[n][0])
-            if n == 1:
+            if n <= max(1, n_floor_i + 1 if n_floor_i > 0 else 1):
                 if log is not None:
                     log.update(ub=ub, ub_inflated_est=ub_infl_est, trace=trace, attempts=attempts,
-                               t=round(time.monotonic() - t0, 2), wmin_fail=wmin.get(1))
+                               t=round(time.monotonic() - t0, 2), wmin_fail=wmin.get(n))
                 return None
             # Nếu khởi đầu cao hơn 50% (vd start_frac=0.70) mà probe thất bại: chặn trên ở mức 50% an toàn
             w_n = wmin_raw.get(n, wmin[n][0]) if n in wmin else None
@@ -3266,7 +3350,7 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
                     n_down = min(n_down, n_half)
             else:
                 n_down = n_half if n > n_half else max(1, n // 2)
-            n = n_down
+            n = max(n_down, n_floor_i + 1) if n_floor_i > 0 else n_down
 
         if incumbent is None:
             if log is not None:
@@ -3321,6 +3405,8 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
                     acc_t = (attempts[-1].get("final_received_raw") if attempts else None)
                     t_acc = round(acc_t if acc_t is not None else (time.monotonic() - t0), 3)
                     incumbent = (n_try, out, last_w, t_acc, attempt_id)
+                    if int(n_try) > n_floor_i:
+                        _emit_sp("incumbent_validated", n_best=int(n_try), n_try=int(n_try), w_best_mm=last_w, detail="phase_b")
                     consec_overshoots = 0
                     if jump_ceiling is not None and lo >= jump_ceiling:
                         jump_ceiling, ceil_wmin = None, None
@@ -3343,6 +3429,8 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
                             lo = n_try
                             last_w = r_w
                             incumbent = (n_try, r_out, r_w, round(time.monotonic() - t0, 3), attempt_id)
+                            if int(n_try) > n_floor_i:
+                                _emit_sp("incumbent_validated", n_best=int(n_try), n_try=int(n_try), w_best_mm=r_w, detail="slp_rescue")
                             consec_overshoots = 0
                             if jump_ceiling is not None and lo >= jump_ceiling:
                                 jump_ceiling, ceil_wmin = None, None
@@ -3351,6 +3439,7 @@ def ladder(inp, budget, start_frac=0.5, workers=4, sep=1.02, seed=0, log=None, o
                     break
                 jump_ceiling = n_try
                 ceil_wmin = wmin_raw.get(n_try, wmin[n_try][0]) if n_try in wmin else None
+                _emit_sp("frontier_updated", n_best=lo, n_try=int(n_try), w_best_mm=ceil_wmin, detail="overshoot_bracket", throttle_s=0.15)
                 consec_overshoots += 1
                 last_w = None
         except Exception as pe:
