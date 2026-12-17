@@ -1,186 +1,358 @@
 <!DOCTYPE html>
-<html lang="vi" data-theme="dark">
+<html lang="vi" data-theme="light">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tấc · Tấc vải, tấc vàng</title>
-<link rel="icon" href="logo.svg" type="image/svg+xml">
-<style>
-:root{
-  --bg:#0b0e13; --panel:#11151c; --panel2:#161b24; --line:#232a36; --ink:#e6e9ef; --muted:#8a93a3;
-  --accent:#10b981; --accent2:#34d399; --accent-ink:#04140d; --warn:#f59e0b; --bad:#ef4444;
-  --sheet:#1a2029; --grid:#222a35; --r:10px; --mono:ui-monospace,"Cascadia Mono","Consolas",monospace;
-}
-[data-theme=light]{
-  --bg:#f5f6f8; --panel:#ffffff; --panel2:#f0f2f5; --line:#e1e5ea; --ink:#141820; --muted:#5d6675;
-  --accent:#059669; --accent2:#10b981; --accent-ink:#fff; --sheet:#fbfaf7; --grid:#ece9e2;
-}
-*{box-sizing:border-box}
-html,body{height:100%}
-body{margin:0;font-feature-settings:"tnum" 1,"cv11" 1;font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink);
-  display:grid;grid-template-rows:56px 1fr;grid-template-columns:340px 1fr;grid-template-areas:"top top" "side main"}
-button,select,input{font:inherit;color:inherit}
-:focus-visible{outline:2px solid var(--accent2);outline-offset:2px}
-
-/* Top bar */
-.top{grid-area:top;display:flex;align-items:center;gap:16px;padding:0 18px;border-bottom:1px solid var(--line);background:var(--panel)}
-.brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:-.01em}
-.brand svg{width:26px;height:26px}
-.brand small{font-weight:500;color:var(--muted);margin-left:4px}
-.top .spacer{flex:1}
-.pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);padding:4px 10px;border:1px solid var(--line);border-radius:999px}
-.dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
-.dot.ok{background:var(--accent)} .dot.run{background:var(--warn);animation:pulse 1s infinite} .dot.err{background:var(--bad)}
-@keyframes pulse{50%{opacity:.35}}
-.iconbtn{background:transparent;border:1px solid var(--line);border-radius:8px;height:34px;min-width:34px;padding:0 10px;cursor:pointer;color:var(--muted)}
-.iconbtn:hover{color:var(--ink);border-color:var(--muted)}
-
-/* Sidebar */
-aside{grid-area:side;background:var(--panel);border-right:1px solid var(--line);overflow:auto;padding:18px;display:flex;flex-direction:column;gap:22px}
-.step h3{display:flex;align-items:center;gap:10px;margin:0 0 12px;font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
-.step h3 b{display:grid;place-items:center;width:22px;height:22px;border-radius:6px;background:var(--panel2);border:1px solid var(--line);font-size:12px;color:var(--ink)}
-.step.done h3 b{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
-.field{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}
-.field>span{font-size:12px;color:var(--muted)}
-select,input[type=number]{background:var(--panel2);border:1px solid var(--line);border-radius:8px;height:38px;padding:0 10px;width:100%}
-.drop{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;border:1.5px dashed var(--line);border-radius:var(--r);padding:16px;text-align:center;cursor:pointer;color:var(--muted);font-size:13px;transition:.15s}
-.drop:hover,.drop.over{border-color:var(--accent);color:var(--ink);background:color-mix(in srgb,var(--accent) 6%,transparent)}
-.drop input{display:none}
-.drop strong{color:var(--ink);font-weight:500}
-.range{display:flex;align-items:center;gap:10px}
-.range input[type=range]{flex:1;accent-color:var(--accent)}
-.range output{font-family:var(--mono);min-width:48px;text-align:right}
-.presets{display:flex;gap:6px;margin-top:6px}
-.presets button{flex:1;background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:4px 0;font-size:12px;cursor:pointer;color:var(--muted)}
-.presets button:hover{color:var(--ink)}
-.primary{width:100%;height:44px;border:0;border-radius:var(--r);background:var(--accent);color:var(--accent-ink);font-weight:600;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:8px;transition:.15s}
-.primary:hover{filter:brightness(1.08)} .primary:disabled{opacity:.6;cursor:wait}
-.ghost{width:100%;height:38px;border:1px solid var(--line);border-radius:var(--r);background:transparent;cursor:pointer;margin-top:8px}
-.ghost:hover:not(:disabled){border-color:var(--accent);color:var(--accent2)} .ghost:disabled{opacity:.45;cursor:not-allowed}
-.progress{height:6px;border-radius:99px;background:var(--panel2);overflow:hidden;margin-top:10px;display:none}
-.progress.on{display:block} .progress i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .25s linear}
-.meta{font-size:12px;color:var(--muted);margin-top:6px;font-family:var(--mono)}
-#pieces{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
-#pieces figure{margin:0;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 4px 4px;text-align:center;font-size:11px;color:var(--muted)}
-#pieces svg{width:100%;height:46px}
-#pieces figcaption{font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-
-/* Main */
-main{grid-area:main;display:grid;grid-template-rows:auto 1fr auto;min-width:0;min-height:0}
-.kpis{display:grid;grid-template-columns:repeat(5,1fr);border-bottom:1px solid var(--line);background:var(--panel)}
-.kpi{padding:14px 20px;border-right:1px solid var(--line)}
-.kpi:last-child{border-right:0}
-.kpi span{display:block;font-size:12px;color:var(--muted)}
-.kpi strong{display:block;font-size:24px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin-top:2px}
-.kpi em{font-style:normal;font-size:12px;color:var(--muted);font-family:var(--mono)}
-.kpi .bar{height:4px;background:var(--panel2);border-radius:9px;margin-top:8px;overflow:hidden}
-.kpi .bar i{display:block;height:100%;background:var(--accent);width:0;transition:width .6s}
-.ok-t{color:var(--accent2)} .bad-t{color:var(--bad)}
-
-.viewer{position:relative;min-height:0;overflow:hidden;background:
-  radial-gradient(circle at 1px 1px,var(--grid) 1px,transparent 0) 0 0/22px 22px,var(--bg);cursor:grab}
-.viewer.drag{cursor:grabbing}
-#stage{position:absolute;inset:0}
-#stage svg{width:100%;height:100%;display:block}
-.toolbar{position:absolute;top:14px;right:14px;display:flex;gap:4px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:4px;box-shadow:0 6px 20px rgba(0,0,0,.25)}
-.toolbar button{background:transparent;border:0;border-radius:6px;height:30px;min-width:30px;padding:0 8px;cursor:pointer;color:var(--muted);font-size:13px}
-.toolbar button:hover,.toolbar button.on{background:var(--panel2);color:var(--ink)}
-.legend{position:absolute;left:14px;bottom:14px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px 12px;font-size:12px;color:var(--muted);font-family:var(--mono)}
-.tip{position:absolute;pointer-events:none;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px;display:none;box-shadow:0 6px 20px rgba(0,0,0,.3);font-family:var(--mono)}
-.empty{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);text-align:center}
-.overlay{position:absolute;inset:0;display:none;place-items:center;background:color-mix(in srgb,var(--bg) 55%,transparent);backdrop-filter:blur(2px)}
-.overlay.on{display:grid}
-.overlay div{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px 28px;text-align:center}
-.overlay strong{font-size:32px;font-family:var(--mono);display:block}
-.spinner{width:28px;height:28px;border:3px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite;margin:0 auto 10px}
-@keyframes spin{to{transform:rotate(360deg)}}
-
-.console{border-top:1px solid var(--line);background:var(--panel);max-height:180px;overflow:auto;font-family:var(--mono);font-size:12px}
-.console summary{padding:8px 18px;cursor:pointer;color:var(--muted);list-style:none;display:flex;gap:8px;align-items:center}
-.console summary::-webkit-details-marker{display:none}
-#log{margin:0;padding:0 18px 10px;list-style:none}
-#log li{padding:2px 0;color:var(--muted)} #log li time{color:var(--ink);opacity:.5;margin-right:8px}
-#log li.err{color:var(--bad)} #log li.ok{color:var(--accent2)}
-
-@media (max-width:900px){
-  body{grid-template-columns:1fr;grid-template-rows:56px auto 70vh;grid-template-areas:"top" "side" "main"}
-  aside{border-right:0;border-bottom:1px solid var(--line)}
-  .kpis{grid-template-columns:repeat(3,1fr)} .kpi:nth-child(n+4){display:none}
-}
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tấc · Bàn tối ưu &amp; kiểm định sơ đồ cắt</title>
+  <link rel="icon" href="/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<header class="top">
-  <div class="brand">
-    <img src="logo.svg" alt="" width="28" height="28"> Tấc <small>Tấc vải, tấc vàng · giác sơ đồ cắt tối ưu</small>
+  <header class="top">
+    <div class="brand">
+      <img src="/logo.svg" alt="Logo Tấc" width="26" height="26">
+      <span>Tấc</span>
+      <span class="sub">Tấc vải, tấc vàng</span>
+    </div>
+
+    <nav class="tabs" role="tablist" aria-label="Chế độ làm việc">
+      <button class="tab active" role="tab" aria-selected="true" data-tab="solve" id="tabBtnSolve">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M5.5 6.5L10.5 8l-5 1.5z" fill="currentColor" stroke="none"/></svg>
+        Tối ưu
+      </button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="compare" id="tabBtnCompare">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="1.5" y="3" width="5.5" height="10" rx="1"/><rect x="9" y="3" width="5.5" height="10" rx="1"/></svg>
+        So sánh A/B
+      </button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="qa" id="tabBtnQa">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+        Kiểm định QA
+        <span class="badge-cnt hidden" id="qaTabBadge">0</span>
+      </button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="ppj" id="tabBtnPpj">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2.5 12.5h11M4 12.5V8M8 12.5V5M12 12.5V3.5"/></svg>
+        Ước tính PPJ
+      </button>
+    </nav>
+
+    <div class="spacer"></div>
+    <span class="pill"><i class="dot" id="connDot"></i><span id="connTxt">Đang kết nối</span></span>
+    <span class="pill mono" id="platePill">6000 × 1500 mm</span>
+    <button class="iconbtn" id="themeBtn" type="button" aria-label="Đổi giao diện sáng hoặc tối">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/></svg>
+      <span id="themeTxt">Tối</span>
+    </button>
+  </header>
+
+  <div class="banner hidden" id="bgJobBanner" role="status" aria-live="polite">
+    <strong id="bgJobTxt"></strong>
+    <button type="button" id="bgJobCancelBtn">Hủy tác vụ</button>
   </div>
-  <div class="spacer"></div>
-  <span class="pill"><i class="dot" id="conn"></i><span id="connTxt">Đang kết nối</span></span>
-  <span class="pill">Vải 6000 × 1500 mm · khe 1 mm</span>
-  <button class="iconbtn" id="theme" aria-label="Đổi giao diện sáng/tối">Sáng / Tối</button>
-</header>
 
-<aside aria-label="Điều khiển">
-  <section class="step" id="step1">
-    <h3><b>1</b> Nạp đề</h3>
-    <label class="field"><span>Bộ dữ liệu mẫu</span><select id="sample"><option>Đang tải...</option></select></label>
-    <label class="drop" id="dropIn"><input type="file" id="file" accept=".json,application/json">
-      <strong>Kéo thả file đề JSON</strong>hoặc bấm để chọn file</label>
-    <div class="meta" id="inMeta"></div>
-  </section>
+  <aside aria-label="Bảng điều khiển">
+    <section class="group">
+      <h2>Kịch bản lưu sẵn <small>Offline</small></h2>
+      <div class="demo-list" id="demoList">
+        <div class="meta-line">Đang tải danh sách demo...</div>
+      </div>
+    </section>
 
-  <section class="step" id="step2">
-    <h3><b>2</b> Tối ưu</h3>
-    <div class="field"><span>Thời gian chạy tối đa</span>
-      <div class="range"><input type="range" id="time" min="30" max="110" value="30"><output id="timeOut">30 s</output></div>
-      <div class="presets"><button data-t="30">Nhanh</button><button data-t="60">Cân bằng</button><button data-t="100">Tốt nhất</button></div>
-    </div>
-    <button class="primary" id="run">Chạy tối ưu</button>
-    <div class="progress" id="prog"><i></i></div>
-  </section>
+    <section class="group">
+      <h2>Nạp đề bài <small id="sampleCount"></small></h2>
+      <label class="field">
+        <span>Tệp mẫu trong thư mục dữ liệu</span>
+        <select id="sampleSelect"><option value="">Đang tải...</option></select>
+      </label>
+      <label class="drop" id="dropIn">
+        <input type="file" id="fileIn" accept=".json,application/json">
+        <strong>Tải tệp đề JSON</strong>
+        <span>Kéo thả hoặc bấm chọn (tối đa 5 MB)</span>
+      </label>
+      <label class="field">
+        <span>Chế độ kiểm định đầu vào</span>
+        <select id="modeSelect">
+          <option value="competition_strict">Chuẩn đề thi (strict)</option>
+          <option value="research">Nghiên cứu (research)</option>
+        </select>
+      </label>
+      <div class="meta-line" id="inMeta">Chưa nạp đề.</div>
+    </section>
 
-  <section class="step" id="step3">
-    <h3><b>3</b> Kiểm tra &amp; xuất</h3>
-    <label class="drop" id="dropOut"><input type="file" id="outfile" accept=".json,application/json">
-      <strong>Chấm lời giải có sẵn</strong>kéo thả file output JSON</label>
-    <button class="ghost" id="download" disabled>Tải lời giải JSON</button>
-    <button class="ghost" id="svgdl" disabled>Xuất sơ đồ SVG</button>
-  </section>
+    <section class="group">
+      <h2>Chạy tối ưu trực tiếp <small id="engineCaps"></small></h2>
+      <label class="field">
+        <span>Engine giải</span>
+        <select id="engineSelect">
+          <option value="auto">Tự động (C3.1 + Hình học lai)</option>
+          <option value="sparrow">C3.1 Sparrow (tắt hình học lai)</option>
+          <option value="raster">C1 Raster (FFT dự phòng)</option>
+        </select>
+      </label>
+      <div class="field">
+        <span>Ngân sách thời gian (giây)</span>
+        <div class="range-row">
+          <input type="range" id="timeSlider" min="5" max="110" step="1" value="15" aria-label="Thời gian chạy tối đa">
+          <output class="mono" id="timeOut">15 s</output>
+        </div>
+        <div class="presets" id="timePresets">
+          <button type="button" data-t="5">5s</button>
+          <button type="button" data-t="15" class="on">15s</button>
+          <button type="button" data-t="30">30s</button>
+          <button type="button" data-t="60">60s</button>
+          <button type="button" data-t="100">100s</button>
+        </div>
+      </div>
+      <div class="btn-row">
+        <button type="button" class="btn primary" id="runBtn" disabled>Chạy tối ưu</button>
+        <button type="button" class="btn danger hidden" id="cancelBtn">Hủy</button>
+      </div>
+      <p class="hint" id="cancelHint">Hủy chấm dứt tiến trình con cô lập ở phía server.</p>
+    </section>
 
-  <section class="step">
-    <h3><b>i</b> Mảnh trong một bộ</h3>
-    <div id="pieces"></div>
-  </section>
-</aside>
+    <section class="group">
+      <h2>Chấm tệp &amp; xuất sơ đồ</h2>
+      <label class="drop" id="dropOut">
+        <input type="file" id="fileOut" accept=".json,application/json">
+        <strong>Chấm lời giải JSON có sẵn</strong>
+        <span>Kiểm định strict bằng validator.py (tối đa 8 MB)</span>
+      </label>
+      <div class="export-stack">
+        <button type="button" class="btn full" id="dlJsonBtn" disabled>Tải lời giải JSON</button>
+        <button type="button" class="btn full" id="dlSvgIllusBtn" disabled>Xuất SVG minh họa</button>
+        <button type="button" class="btn full" id="dlSvgPhysBtn" disabled>Xuất SVG vật lý sạch (mm)</button>
+      </div>
+      <p class="hint">SVG vật lý dựng mới từ tọa độ 9 chữ số thập phân (mm, không lưới/chữ), chỉ mở khi hợp lệ và hoàn tất kiểm định; chưa gồm kerf dao hay chuẩn DXF-AAMA.</p>
+    </section>
 
-<main>
-  <section class="kpis" aria-label="Chỉ số">
-    <div class="kpi"><span>Trạng thái</span><strong id="kValid">—</strong><em id="kErr">chưa có lời giải</em></div>
-    <div class="kpi"><span>Số bộ xếp được</span><strong id="kN">—</strong><em id="kUb">cận trên —</em></div>
-    <div class="kpi"><span>Tỉ lệ sử dụng vải</span><strong id="kU">—</strong><div class="bar"><i id="kUbar"></i></div></div>
-    <div class="kpi"><span>Vải thừa WA</span><strong id="kWA">—</strong><em>m²</em></div>
-    <div class="kpi"><span>Thời gian</span><strong id="kT">—</strong><em>giây / giới hạn 120</em></div>
-  </section>
+    <section class="group">
+      <h2>Mảnh trong một bộ <small id="pieceCount"></small></h2>
+      <div class="pieces-grid" id="piecesGrid"></div>
+    </section>
+  </aside>
 
-  <section class="viewer" id="viewer" aria-label="Sơ đồ cắt">
-    <div id="stage"></div>
-    <div class="empty" id="empty">Chọn một đề để bắt đầu</div>
-    <div class="toolbar">
-      <button id="zin" aria-label="Phóng to">+</button>
-      <button id="zout" aria-label="Thu nhỏ">−</button>
-      <button id="zfit">Vừa khung</button>
-      <button id="colorBy" class="on">Màu theo bộ</button>
-    </div>
-    <div class="legend" id="legend">—</div>
-    <div class="tip" id="tip"></div>
-    <div class="overlay" id="overlay"><div><div class="spinner"></div><strong id="cd">0</strong><span style="color:var(--muted)">Đang tìm phương án xếp...</span></div></div>
-  </section>
+  <main>
+    <!-- Strict KPI Strip (shared by Solve & QA) -->
+    <section class="kpis" id="kpiStrip" aria-label="Chỉ số kiểm định strict">
+      <div class="kpi">
+        <span class="lbl">Trạng thái strict</span>
+        <strong class="val" id="kVerdict">—</strong>
+        <span class="sub" id="kVerdictSub">chưa có lời giải</span>
+      </div>
+      <div class="kpi">
+        <span class="lbl">Số bộ hợp lệ (n_strict)</span>
+        <strong class="val" id="kN">—</strong>
+        <span class="sub" id="kUb">cận trên —</span>
+      </div>
+      <div class="kpi">
+        <span class="lbl">Sử dụng vải strict</span>
+        <strong class="val" id="kUtil">—</strong>
+        <div class="bar"><i id="kUtilBar"></i></div>
+      </div>
+      <div class="kpi">
+        <span class="lbl">Vải thừa WA_strict</span>
+        <strong class="val" id="kWa">—</strong>
+        <span class="sub" id="kWaSub">m² · mm²</span>
+      </div>
+      <div class="kpi">
+        <span class="lbl">Khe nhỏ nhất (min_gap)</span>
+        <strong class="val" id="kGap">—</strong>
+        <span class="sub" id="kGapSub">ngưỡng ≥ 1,0 mm</span>
+      </div>
+      <div class="kpi">
+        <span class="lbl">Thời gian / Engine</span>
+        <strong class="val" id="kTime">—</strong>
+        <span class="sub" id="kEngine">—</span>
+      </div>
+    </section>
 
-  <details class="console" open>
-    <summary>Nhật ký <span id="logCount"></span></summary>
-    <ul id="log" role="log" aria-live="polite"></ul>
-  </details>
-</main>
-<script src="app.js"></script>
+    <div class="source-note hidden" id="sourceNote"></div>
+
+    <details class="raw-bar hidden" id="rawBar">
+      <summary>Chẩn đoán thô (Raw Diagnostics — không dùng để xếp hạng thi đấu)</summary>
+      <div class="raw-body" id="rawBody"></div>
+    </details>
+
+    <section class="live-panel hidden" id="livePanel" aria-live="polite">
+      <div class="live-top">
+        <span class="tag warn" id="liveStage">Đang chạy</span>
+        <span class="mono" id="liveEngine">engine: —</span>
+        <span class="mono" id="liveBest">n_best: 0</span>
+        <span class="mono" id="liveTry">đang thử: —</span>
+        <span class="mono" id="liveW">w_best: —</span>
+        <span class="tag ok hidden" id="liveRescue">Trans-SLP rescue</span>
+        <span class="spacer"></span>
+        <span class="mono" id="liveClock">0,0 / 0 s</span>
+      </div>
+      <div class="live-track" id="liveTrack"><i id="liveBar"></i></div>
+    </section>
+
+    <!-- Tab 1: Solve -->
+    <section class="view" id="viewSolve" role="tabpanel" aria-labelledby="tabBtnSolve">
+      <div class="viewer-wrap" id="solveViewer">
+        <div class="viewer-stage" id="solveStage"></div>
+        <div class="viewer-empty" id="solveEmpty">Chọn một kịch bản demo ở góc trái hoặc nạp tệp đề JSON để bắt đầu.</div>
+        <div class="viewer-toolbar">
+          <button type="button" id="solveZin" aria-label="Phóng to">+</button>
+          <button type="button" id="solveZout" aria-label="Thu nhỏ">−</button>
+          <button type="button" id="solveZfit">Vừa khung</button>
+          <button type="button" id="solveColorBtn" class="on">Màu theo bộ</button>
+          <button type="button" id="solveTightBtn" class="on">Khe sát nhất</button>
+        </div>
+        <div class="viewer-legend" id="solveLegend">—</div>
+        <div class="viewer-tip hidden" id="solveTip"></div>
+      </div>
+
+      <details class="console" id="consoleBox" open>
+        <summary>Nhật ký hoạt động <span class="mono" id="logCount">(0)</span></summary>
+        <ul class="log-list" id="logList" role="log" aria-live="polite"></ul>
+      </details>
+    </section>
+
+    <!-- Tab 2: A/B Compare -->
+    <section class="view hidden" id="viewCompare" role="tabpanel" aria-labelledby="tabBtnCompare">
+      <div class="compare-bar">
+        <label>
+          <span>Kịch bản đối chứng:</span>
+          <select id="cmpDemoSelect"></select>
+        </label>
+        <label>
+          <input type="checkbox" id="cmpSyncChk" checked>
+          <span>Đồng bộ Zoom / Pan</span>
+        </label>
+        <button type="button" class="iconbtn" id="cmpFitBtn">Vừa khung cả hai</button>
+        <button type="button" class="iconbtn" id="cmpColorBtn">Màu theo bộ</button>
+        <button type="button" class="iconbtn hidden" id="cmpUseLiveBtn">Đưa kết quả chạy hiện tại vào B</button>
+        <span class="spacer"></span>
+        <span class="meta-line" id="cmpNote">Chỉ so sánh cùng đề bài và cùng quy cách tấm.</span>
+      </div>
+
+      <div class="compare-split">
+        <div class="viewer-wrap" id="cmpViewerA">
+          <div class="viewer-title" id="cmpTitleA">Phương án A</div>
+          <div class="viewer-stage" id="cmpStageA"></div>
+          <div class="viewer-empty" id="cmpEmptyA">Chọn một kịch bản so sánh ở thanh trên.</div>
+          <div class="viewer-legend" id="cmpLegendA">—</div>
+          <div class="viewer-tip hidden" id="cmpTipA"></div>
+        </div>
+        <div class="viewer-wrap" id="cmpViewerB">
+          <div class="viewer-title" id="cmpTitleB">Phương án B</div>
+          <div class="viewer-stage" id="cmpStageB"></div>
+          <div class="viewer-empty" id="cmpEmptyB">Chọn một kịch bản so sánh ở thanh trên.</div>
+          <div class="viewer-legend" id="cmpLegendB">—</div>
+          <div class="viewer-tip hidden" id="cmpTipB"></div>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data" aria-label="Bảng đối chiếu chỉ số A và B">
+          <thead>
+            <tr>
+              <th>Chỉ số</th>
+              <th class="num" id="cmpColA">Phương án A</th>
+              <th class="num" id="cmpColB">Phương án B</th>
+              <th class="num">Chênh lệch (B − A)</th>
+            </tr>
+          </thead>
+          <tbody id="cmpTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Tab 3: Visual QA -->
+    <section class="view hidden" id="viewQa" role="tabpanel" aria-labelledby="tabBtnQa">
+      <div class="qa-split">
+        <div class="viewer-wrap" id="qaViewer">
+          <div class="viewer-stage" id="qaStage"></div>
+          <div class="viewer-empty" id="qaEmpty">Nạp hoặc chấm một lời giải để kiểm định chi tiết từng vi phạm.</div>
+          <div class="viewer-toolbar">
+            <button type="button" id="qaZin" aria-label="Phóng to">+</button>
+            <button type="button" id="qaZout" aria-label="Thu nhỏ">−</button>
+            <button type="button" id="qaZfit">Vừa khung</button>
+          </div>
+          <div class="viewer-legend" id="qaLegend">—</div>
+          <div class="viewer-tip hidden" id="qaTip"></div>
+        </div>
+
+        <div class="qa-list-pane">
+          <div class="qa-head">
+            <h3 id="qaHeading">Danh sách vi phạm</h3>
+            <div class="meta-line" id="qaSummary">Chưa có dữ liệu kiểm định.</div>
+            <button type="button" class="btn full" id="qaLoadDemoBtn">Mở demo lỗi mẫu (set_000000)</button>
+          </div>
+          <div class="qa-scroll" id="qaList"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 4: PPJ Order Fabric & Cost Simulator -->
+    <section class="view scroll-y hidden" id="viewPpj" role="tabpanel" aria-labelledby="tabBtnPpj">
+      <div class="ppj-body">
+        <div class="notice">
+          <strong>Chế độ mô phỏng kinh doanh (tách biệt hoàn toàn khỏi điểm thi đấu).</strong>
+          Công cụ này tính số tấm vải nguyên cần trải và chi phí sơ bộ từ chỉ số <span class="mono">n_strict</span> đã kiểm định hợp lệ.
+          Phần trăm tiết kiệm chi phí vải được tính từ <strong>số tấm nguyên</strong>, tuyệt đối không đánh đồng với phần trăm giảm vải thừa (<span class="mono">%ΔWA</span>).
+        </div>
+
+        <div class="ppj-grid">
+          <label class="field">
+            <span>Số bộ đơn hàng (Q)</span>
+            <input type="number" id="ppjQty" min="1" max="10000000" step="1" value="10000">
+          </label>
+          <label class="field">
+            <span>Đơn vị giá vải</span>
+            <select id="ppjUnit">
+              <option value="linear">VND / mét dài (khổ tấm W)</option>
+              <option value="sqm">VND / m² vải</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Đơn giá vải (VND)</span>
+            <input type="number" id="ppjPrice" min="0" max="100000000" step="1000" value="65000">
+          </label>
+          <label class="field">
+            <span>Hao hụt đầu bàn h (m / tấm)</span>
+            <input type="number" id="ppjLoss" min="0" max="5" step="0.01" value="0">
+          </label>
+        </div>
+
+        <div class="notice bad hidden" id="ppjWarn"></div>
+
+        <div class="ppj-section">
+          <h3 id="ppjTableTitle">Ước tính tiêu hao &amp; chi phí vải</h3>
+          <div class="table-wrap">
+            <table class="data">
+              <thead>
+                <tr>
+                  <th>Phương án</th>
+                  <th class="num">n_strict / tấm</th>
+                  <th class="num">Số tấm nguyên (S)</th>
+                  <th class="num">Tổng mét dài (M)</th>
+                  <th class="num">Tổng diện tích (m²)</th>
+                  <th class="num">Chi phí ước tính (VND)</th>
+                </tr>
+              </thead>
+              <tbody id="ppjTableBody"></tbody>
+            </table>
+          </div>
+          <div class="formula-box" id="ppjFormula">S = ceil(Q / n_strict)  ·  M = S × (L/1000 + h)  ·  Tiết kiệm = (C_A − C_B) / C_A (khi C_A &gt; 0)</div>
+        </div>
+
+        <div class="ppj-section hidden" id="ppjDeltaBox">
+          <h3>So sánh tiết kiệm (B so với A · cùng đề bài)</h3>
+          <div class="table-wrap">
+            <table class="data">
+              <tbody id="ppjDeltaBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="notice neutral">
+          <strong>Giả định chưa mô hình hóa:</strong> Canh sợi (grainline), tuyết vải (nap/chiều ánh sáng), đối sọc/caro, độ co rút sau giặt, nối đầu cây vải, lỗi dệt, chi phí nhân công trải/cắt và khấu hao máy. Số liệu chỉ phục vụ ước tính sơ bộ khi trao đổi nghiệp vụ.
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
 </body>
 </html>

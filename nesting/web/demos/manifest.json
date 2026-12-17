@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "note": "Tất cả kịch bản demo lưu sẵn đều tự chứa (không cần thư mục train) và được backend tái kiểm định strict bằng validator.py khi nạp.",
+  "demos": [
+    {
+      "id": "slp_set_000045",
+      "kind": "compare",
+      "title": "Trans-SLP cứu +1 bộ (set_000045 · E25)",
+      "subtitle": "C2 (22 bộ) vs C3.1 (23 bộ) — nén 6009,094 → 5999,636 mm trong 1,049s (11 vòng LP)",
+      "source_note": "Dữ liệu lưu sẵn từ thực nghiệm Kaggle E25 holdout2 (AB/BA, 100s/ca, 4 workers). Lưu ý: 1,049s là thời gian riêng pha nén Trans-SLP; tổng thời gian chạy C3.1 là 99,25s.",
+      "input_file": "slp_45_in.json",
+      "input_sha256": "7e2b0a1d70a4f709323b2916593b7c72562b2e217269c9a9bf912b9b7c43901e",
+      "input_name": "set_000045.json",
+      "mode": "competition_strict",
+      "run_a": {
+        "label": "C2 (b0b4f4a)",
+        "engine": "sparrow:c2",
+        "commit": "b0b4f4a",
+        "budget_s": 100.0,
+        "wall_s": 97.95,
+        "workers": 4,
+        "file": "slp_45_c2.json",
+        "sha256": "d209c73c1aac2fdc7fdad1bf7bb1c076a652281b9c5571e1825ad1a980a0fc78",
+        "expected_n_strict": 22,
+        "time_verified_offline": true
+      },
+      "run_b": {
+        "label": "C3.1 + Trans-SLP (927d572)",
+        "engine": "sparrow:c3.1",
+        "commit": "927d572",
+        "budget_s": 100.0,
+        "wall_s": 99.25,
+        "rescue_s": 1.049,
+        "workers": 4,
+        "file": "slp_45_c31.json",
+        "sha256": "12af86c0c873a38231588dac05e3cd7f7b0f209fe063c1e86740ee955a6b51c2",
+        "expected_n_strict": 23,
+        "time_verified_offline": true
+      }
+    },
+    {
+      "id": "c1_vs_c31_set_000000",
+      "kind": "compare",
+      "title": "C1 Raster vs C3.1 Sparrow (set_000000 · 30s)",
+      "subtitle": "C1 (26 bộ · 72,49%) vs C3.1 (29 bộ · 80,85%) — cùng ngân sách 30s, 4 workers",
+      "source_note": "Dữ liệu lưu sẵn chạy đối chứng cùng ngân sách 30s/4 workers trên commit 7fb4b47. Lưu ý: set_000000 thuộc tập legacy20 (dùng minh họa, không phải blind holdout).",
+      "input_file": "cmp_00_in.json",
+      "input_sha256": "b6930968b1a6df59d7180b7ffa9bb938b5c3b6adab404841b6ca85dc52ee3381",
+      "input_name": "set_000000.json",
+      "mode": "competition_strict",
+      "run_a": {
+        "label": "C1 Raster (7fb4b47)",
+        "engine": "raster:c1",
+        "commit": "7fb4b47",
+        "budget_s": 30.0,
+        "wall_s": 27.59,
+        "workers": 4,
+        "file": "cmp_00_c1.json",
+        "sha256": "eac04720e8ed61eed3056ba50ba2a8c0e80ec06e0a31cdf4b376e382d8fcef47",
+        "expected_n_strict": 26,
+        "time_verified_offline": true
+      },
+      "run_b": {
+        "label": "C3.1 Sparrow (7fb4b47)",
+        "engine": "sparrow:c3.1",
+        "commit": "7fb4b47",
+        "budget_s": 30.0,
+        "wall_s": 27.56,
+        "workers": 4,
+        "file": "cmp_00_c31.json",
+        "sha256": "dfaa3acf91bb513029672e71d8a3b3ae3724880dbdf08d5a8e8aa66f38b82298",
+        "expected_n_strict": 29,
+        "time_verified_offline": true
+      }
+    },
+    {
+      "id": "qa_invalid_set_000000",
+      "kind": "qa",
+      "title": "Kiểm định QA: 3 lỗi cố ý (4 vi phạm · set_000000)",
+      "subtitle": "Minh họa luật thi strict: n_raw = 24 nhưng n_strict = 0 do vi phạm khe, biên và thiếu mảnh",
+      "source_note": "Dữ liệu kiểm định tạo có chủ đích từ lời giải C3.1 (set_000000) với 3 lỗi: (1) kéo 1 mảnh gần lại 0,55 mm làm khe < 1,0 mm, (2) đẩy 1 mảnh vượt biên phải +35 mm, (3) xóa 1 mảnh trong 1 bộ.",
+      "input_file": "cmp_00_in.json",
+      "input_sha256": "b6930968b1a6df59d7180b7ffa9bb938b5c3b6adab404841b6ca85dc52ee3381",
+      "input_name": "set_000000.json",
+      "mode": "competition_strict",
+      "run_a": {
+        "label": "Bố cục lỗi mẫu (3 lỗi cố ý)",
+        "engine": "synthetic:qa_defect",
+        "commit": "7fb4b47",
+        "budget_s": null,
+        "wall_s": null,
+        "workers": null,
+        "file": "qa_00_invalid.json",
+        "sha256": "f828b8260a79869d5745a3adaf9f388f05e2fc3cdf481a49279b444695741c40",
+        "expected_n_strict": 0,
+        "time_verified_offline": false
+      }
+    }
+  ]
+}
